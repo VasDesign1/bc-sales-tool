@@ -31,6 +31,7 @@
     // What is counted. side: sales | purch. stamp = the event carries a time of day.
     const MEAS = [
         { k: "soC", side: "sales", label: "Sales orders raised",        short: "Orders raised",      tint: "k-rev",  stamp: true },
+        { k: "soA", side: "sales", label: "Sales orders assigned",      short: "Orders assigned",    tint: "k-avg",  stamp: true, aside: true },
         { k: "soM", side: "sales", label: "Sales orders changed",       short: "Orders changed",     tint: "k-qty",  stamp: true },
         { k: "soD", side: "sales", label: "Sales orders deleted",       short: "Orders deleted",     tint: "k-gpp",  stamp: true, gone: true },
         { k: "sqC", side: "sales", label: "Quotes raised",              short: "Quotes raised",      tint: "k-loc",  stamp: true },
@@ -160,6 +161,8 @@
             if (x.c) {
                 const stamp = { date: x.f[0].slice(0, 10), hour: +x.f[0].slice(11, 13), time: x.f[0].slice(11, 16), user: x.f[1] };
                 ev.push(Object.assign({ m: type === "0" ? "sqC" : type === "4" ? "sbC" : kind === "S" ? "soC" : "poC" }, base, stamp));
+                // Assigned User ID: the same orders counted for whoever they are assigned to now (often not the person who raised them)
+                if (kind === "S" && type === "1" && x.au) ev.push(Object.assign({ m: "soA", raised: x.f }, base, stamp, { user: x.au }));
                 if (kind === "S" && type === "1" && x.bo) ev.push(Object.assign({ m: "sbV", blanket: x.bo }, base, stamp));
                 if (kind === "S" && type === "1" && quoteOf.has(no)) ev.push(Object.assign({ m: "sqV", quote: quoteOf.get(no), quoteGuess: !x.q }, base, stamp));
             }
@@ -305,7 +308,7 @@
     const cnt = (n, k) => n.m[k] ? n.m[k].size : 0;
     const amt = (n, k) => { let s = 0; if (n.m[k]) for (const v of n.m[k].values()) s += v; return s; };
     const val = (n, k) => S.show === "amount" ? amt(n, k) : cnt(n, k);
-    const totalOf = n => measures().reduce((s, m) => s + (m.gone ? 0 : val(n, m.k)), 0);      // deleted documents are shown, not added to the total
+    const totalOf = n => measures().reduce((s, m) => s + (m.gone || m.aside ? 0 : val(n, m.k)), 0);      // deleted documents are shown, not added to the total; assigned orders are the raised ones seen from another side
     const fmtVal = v => S.show === "amount" ? (v ? money0(v) : "—") : (v ? fmtInt(v) : "—");
 
     // ---------- one-off page build ----------
@@ -329,6 +332,7 @@
                 #saRoot .panel-header:not(.sa-bar) { justify-content: flex-start; align-items: baseline; }
                 .sa-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 10px; }
                 #saDocs th:last-child, #saDocs td:last-child { min-width: 220px; }
+                #saDocQ { width: 320px; max-width: 100%; }
                 #saDocs td:nth-child(6) { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
                 .sa-bar .lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; opacity: .7; margin-left: 6px; }
                 .sa-bar .lbl:first-child { margin-left: 0; }
@@ -567,7 +571,7 @@
     function paintTiles(rows, ms) {
         const tot = node("tot", "Total"); rows.forEach(e => add(tot, e));
         const tilePick = S.pick && !S.pick.row ? S.pick.m : "";
-        $("saTiles").classList.toggle("has-pick", !!tilePick); $("saTiles").style.setProperty("--sa-n", ms.length > 11 ? Math.ceil(ms.length / 2) : ms.length);      // Sales + Purchasing together: two lines
+        $("saTiles").classList.toggle("has-pick", !!tilePick); $("saTiles").style.setProperty("--sa-n", ms.length > 12 ? Math.ceil(ms.length / 2) : ms.length);      // Sales + Purchasing together: two lines
         $("saTiles").innerHTML = ms.map(m => {
             const c = cnt(tot, m.k), a = amt(tot, m.k), people = new Set(rows.filter(e => e.m === m.k).map(e => e.user)).size;
             return `<div class="kpi ${m.tint}${tilePick === m.k ? " active" : ""}" data-sa-tile="${m.k}" title="Click to list these documents">
@@ -617,7 +621,7 @@
             ? acc.join("") + `<tr class="ds-total" data-key="sa|total" data-label="All" data-row="[]"><td>Total</td>${cells(tot)}</tr>`
             : `<tr><td colspan="${ms.length + 3}" class="empty">Nothing recorded for this period and these filters.</td></tr>`;
         $("saMeta").textContent = rows.length ? fmtInt(top.size) + " " + ({ user: ["employee", "employees"], branch: ["branch", "branches"], party: ["customer / supplier", "customers / suppliers"], sp: ["salesperson / purchaser", "salespeople / purchasers"], period: ["period", "periods"] })[S.view][top.size === 1 ? 0 : 1] + " · " + dateLabel(S.from) + " to " + dateLabel(S.to) : "";
-        $("saTableNote").textContent = "Blankets → orders counts each sales order made from a blanket order, for the person who made it; the link is read while the order is open, so orders already closed before 26 Nov 2026 are not in it. Deleted = removed from Wiise without a shipment, receipt or invoice (an order) or without becoming an order (a quote); it is counted for the person who removed it and is not added into the All column. A document counts once per row however many times it was touched. “Changed” leaves out the first hour of the person who raised the order (that is part of raising it) and the fields Wiise fills in by itself on release and posting. Click a figure to list its documents"
+        $("saTableNote").textContent = "Orders assigned counts the sales orders raised in the period for the person in their Assigned User ID now, whoever raised them; it is not added into the All column. Blankets → orders counts each sales order made from a blanket order, for the person who made it; the link is read while the order is open, so orders already closed before 26 Nov 2026 are not in it. Deleted = removed from Wiise without a shipment, receipt or invoice (an order) or without becoming an order (a quote); it is counted for the person who removed it and is not added into the All column either. A document counts once per row however many times it was touched. “Changed” leaves out the first hour of the person who raised the order (that is part of raising it) and the fields Wiise fills in by itself on release and posting. Click a figure to list its documents"
             + (levels.length ? "; click a row to open it" + (levels.length > 1 ? ", then a row inside it to go a level deeper." : ".") : ".");
     }
 
@@ -722,7 +726,7 @@
     }
     function paintHeat(rows) {
         if (S.hm && !MBY[S.hm].stamp) return paintHeatDays(rows);
-        const list = rows.filter(e => e.hour >= 0 && (!S.hm || e.m === S.hm)), grid = new Map(); let max = 0, lo = 7, hi = 17;
+        const list = rows.filter(e => e.hour >= 0 && (S.hm ? e.m === S.hm : !MBY[e.m].aside)), grid = new Map(); let max = 0, lo = 7, hi = 17;
         for (const e of list) { const wd = (D(e.date).getUTCDay() + 6) % 7, k = wd + "|" + e.hour, s = grid.get(k) || new Set(); s.add(e.m + e.key); grid.set(k, s); if (s.size > max) max = s.size; if (e.hour < lo) lo = e.hour; if (e.hour > hi) hi = e.hour; }
         const hours = []; for (let h = lo; h <= hi; h++) hours.push(h);
         const hl = h => (h % 12 || 12) + (h < 12 ? "am" : "pm");
@@ -751,6 +755,7 @@
     // ---------- documents ----------
     function pickedRows() {
         let rows = filteredCache;
+        if (!(S.pick && S.pick.m && MBY[S.pick.m].aside)) rows = rows.filter(e => !MBY[e.m].aside);      // an assigned order is already listed where it was raised
         if (S.pick) {
             if (S.pick.m) rows = rows.filter(e => e.m === S.pick.m);
             for (const [dim, k] of (S.pick.row || [])) rows = rows.filter(e => keyOf(e, dim)[0] === k);
@@ -781,6 +786,7 @@
         if (e.m === "sqV") bits.push("from quote " + e.quote + (e.quoteGuess ? " (matched by time and customer)" : ""));
         if (e.m === "sbV") bits.push("from blanket order " + e.blanket);
         if (MBY[e.m].gone) bits.push(e.raised ? "raised " + dateLabel(e.raised[0].slice(0, 10)) + " by " + userLabel(e.raised[1]) : "raised before the Change Log started");
+        if (e.m === "soA") bits.push("raised by " + userLabel(e.raised[1]));
         if ((e.doc === "order" || e.doc === "quote" || e.doc === "blanket") && e.au && e.au !== e.user) bits.push("assigned to " + userLabel(e.au));
         if (e.doc === "blanket" && e.closed) bits.push("removed " + dateLabel(e.closed[0].slice(0, 10)) + " by " + userLabel(e.closed[1]));
         if (e.doc === "order" || e.doc === "quote") bits.push(e.open ? "still open" : e.closed ? (e.doc === "order" && e.dropped ? "deleted " : e.doc === "quote" && MBY[e.m].gone ? "deleted " : "closed ") + dateLabel(e.closed[0].slice(0, 10)) + " by " + userLabel(e.closed[1]) + (e.doc === "order" && e.dropped ? " with no shipment or invoice" : "") : "no longer open");
