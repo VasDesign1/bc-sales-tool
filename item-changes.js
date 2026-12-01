@@ -7,8 +7,8 @@
    and the new value. Also new and deleted records, and the lists that
    hang off the card when Wiise logs them.
 
-   OWNER-ONLY: the nav links carry class restrictedNav and the tabs
-   are in RESTRICTED_TABS (index.html).
+   ALLOW-LIST (OPERATIONS_VIEWERS): the nav links carry class operationsNav and the tabs
+   are in OPERATIONS_TABS (index.html).
 
    ONE page, three uses: the markup is built once in #icRoot and MOVED
    into whichever of the three tab sections is open; KINDS below says
@@ -83,7 +83,7 @@
     const STATES = { item: newState(), customer: newState(), vendor: newState() };
     let kind = "item", K = KINDS.item, S = STATES.item;
 
-    const allowed = () => typeof currentSignInName === "function" && currentSignInName() === RESTRICTED_NAV_OWNER;
+    const allowed = () => typeof operationsAllowed === "function" && operationsAllowed();
     const SA = () => window.staffActivity;
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
 

@@ -3,8 +3,8 @@
    Who raised, changed, shipped, invoiced and received what — by
    employee, branch, customer / supplier, salesperson or period.
 
-   OWNER-ONLY: the nav link carries class restrictedNav and the tab
-   is in RESTRICTED_TABS (index.html). Nothing here loads or draws
+   ALLOW-LIST (OPERATIONS_VIEWERS): the nav link carries class operationsNav and the tab
+   is in OPERATIONS_TABS (index.html). Nothing here loads or draws
    for anybody else.
 
    Data: ONE file, snapshots/activity.bin on SharePoint, built by the
@@ -85,7 +85,7 @@
     };
     const money0 = n => n == null || isNaN(n) ? "—" : new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(n);
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
-    const allowed = () => typeof currentSignInName === "function" && currentSignInName() === RESTRICTED_NAV_OWNER;
+    const allowed = () => typeof operationsAllowed === "function" && operationsAllowed();
 
     // ---------- dates ----------
     const today = () => (typeof melbourneTodayISO === "function" ? melbourneTodayISO() : new Date().toISOString().slice(0, 10));

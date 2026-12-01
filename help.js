@@ -19,7 +19,7 @@
         'Targets & Run Rate': B('Targets & Run Rate', 'Actual sales and margin against the budget. Targets come from the Excel in the Sales Budgets-Targets folder on SharePoint, read with your own sign-in; nothing is typed into the tool.'),
         'Lists': B('Lists', 'Working lists to act on, such as goods shipped but not yet invoiced.'),
         'Finance': B('Finance', 'The general ledger view. Visible to the finance group only; the figures come straight from the Wiise ledger, not from the sales documents.'),
-        'Operations': B('Operations', 'How the work gets done rather than how much was sold: who raised, changed, shipped, invoiced and received what. Visible to the owner only.'),
+        'Operations': B('Operations', 'How the work gets done rather than how much was sold: who raised, changed, shipped, invoiced and received what. Visible to a short list of people only.'),
     };
 
     // ---- Sidebar tabs (also used by the tab strip in Tab View) ----
