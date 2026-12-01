@@ -35,14 +35,17 @@
         { k: "soM", side: "sales", label: "Sales orders changed",       short: "Orders changed",     tint: "k-qty",  stamp: true },
         { k: "soD", side: "sales", label: "Sales orders deleted",       short: "Orders deleted",     tint: "k-gpp",  stamp: true, gone: true },
         { k: "sqC", side: "sales", label: "Quotes raised",              short: "Quotes raised",      tint: "k-loc",  stamp: true },
+        { k: "sqA", side: "sales", label: "Quotes assigned",            short: "Quotes assigned",    tint: "k-avg",  stamp: true, aside: true },
         { k: "sqV", side: "sales", label: "Quotes turned into orders",  short: "Quotes → orders",    tint: "k-avg",  stamp: true },
         { k: "sqD", side: "sales", label: "Quotes deleted",             short: "Quotes deleted",     tint: "k-gpp",  stamp: true, gone: true },
         { k: "sbC", side: "sales", label: "Blanket orders raised",      short: "Blankets raised",    tint: "k-loc",  stamp: true },
+        { k: "sbA", side: "sales", label: "Blanket orders assigned",    short: "Blankets assigned",  tint: "k-avg",  stamp: true, aside: true },
         { k: "sbV", side: "sales", label: "Blanket orders turned into orders", short: "Blankets → orders", tint: "k-avg", stamp: true },
         { k: "sh",  side: "sales", label: "Shipments posted",           short: "Shipments",          tint: "k-inv" },
         { k: "si",  side: "sales", label: "Sales invoices posted",      short: "Invoices",           tint: "k-gp" },
         { k: "sc",  side: "sales", label: "Sales credit memos posted",  short: "Credit memos",       tint: "k-gpp" },
         { k: "poC", side: "purch", label: "Purchase orders raised",     short: "POs raised",         tint: "k-rev",  stamp: true },
+        { k: "poA", side: "purch", label: "Purchase orders assigned",   short: "POs assigned",       tint: "k-avg",  stamp: true, aside: true },
         { k: "poM", side: "purch", label: "Purchase orders changed",    short: "POs changed",        tint: "k-qty",  stamp: true },
         { k: "poD", side: "purch", label: "Purchase orders deleted",    short: "POs deleted",        tint: "k-gpp",  stamp: true, gone: true },
         { k: "pr",  side: "purch", label: "Purchase receipts posted",   short: "Receipts",           tint: "k-inv" },
@@ -63,7 +66,7 @@
         "Posting Date", "Document Date", "VAT Date", "Due Date", "Pmt. Discount Date", "Prepmt. Pmt. Discount Date", "Prepayment Due Date", "Posted Tax Document",
         "Shortcut Dimension 1 Code", "Shortcut Dimension 2 Code",
         "Work Description", "Recalculate Invoice Disc.", "Prepayment No.", "Last Prepayment No.", "Outstanding Amount ($)", "Coupled to Dataverse", "IC Status"]);
-    const VIEWS = [["user", "Employee"], ["branch", "Branch"], ["party", "Customer / supplier"], ["sp", "Salesperson / purchaser"], ["period", "Period"]];
+    const VIEWS = [["user", "Employee"], ["branch", "Branch"], ["party", "Customer / supplier"], ["sp", "Salesperson / purchaser"], ["au", "Assigned to"], ["period", "Period"]];
     const CHARTS = [
         ["trend", "Over time — stacked by the View by choice"],
         ["rank",  "Ranking — every activity side by side"],
@@ -156,13 +159,22 @@
             const x = d.docs[key], kind = key[0], type = key[1], no = key.slice(3);
             if (type !== "1" && !(kind === "S" && (type === "0" || type === "4"))) continue;       // orders, sales quotes and blanket sales orders
             const inv = (kind === "S" ? siO : piO).get(no), goods = (kind === "S" ? shO : prO).get(no), linked = inv || goods || {};
+            // Assigned User ID. An order made from a blanket order or a quote arrives already
+            // assigned and Wiise logs no line for that, so until somebody changes it the
+            // order carries what its blanket order or quote had.
+            let au = x.au || "", auVia = "";
+            if (!au && kind === "S" && type === "1") {
+                const b = x.bo && d.docs["S4|" + x.bo], q = quoteOf.has(no) && d.docs["S0|" + quoteOf.get(no)];
+                if (b && b.au) { au = b.au; auVia = "blanket order " + x.bo; }
+                else if (q && q.au) { au = q.au; auVia = "quote " + quoteOf.get(no); }
+            }
             const base = { kind, no, key, party: x.cu || linked.c || "", br: x.br || linked.b || "", sp: x.sp != null ? x.sp : (linked.s || ""),
-                amt: x.a != null ? x.a : (inv ? Math.round(inv.a * 100) / 100 : null), au: x.au || "", open: !!x.o, closed: x.d || null, doc: type === "1" ? "order" : type === "4" ? "blanket" : "quote", dropped: !!x.d && !inv && !goods };
+                amt: x.a != null ? x.a : (inv ? Math.round(inv.a * 100) / 100 : null), au, auVia, open: !!x.o, closed: x.d || null, doc: type === "1" ? "order" : type === "4" ? "blanket" : "quote", dropped: !!x.d && !inv && !goods };
             if (x.c) {
                 const stamp = { date: x.f[0].slice(0, 10), hour: +x.f[0].slice(11, 13), time: x.f[0].slice(11, 16), user: x.f[1] };
                 ev.push(Object.assign({ m: type === "0" ? "sqC" : type === "4" ? "sbC" : kind === "S" ? "soC" : "poC" }, base, stamp));
-                // Assigned User ID: the same orders counted for whoever they are assigned to now (often not the person who raised them)
-                if (kind === "S" && type === "1" && x.au) ev.push(Object.assign({ m: "soA", raised: x.f }, base, stamp, { user: x.au }));
+                // Assigned User ID: the same documents counted for whoever they are assigned to now (often not the person who raised them)
+                if (au) ev.push(Object.assign({ m: type === "0" ? "sqA" : type === "4" ? "sbA" : kind === "S" ? "soA" : "poA", raised: x.f }, base, stamp, { user: au }));
                 if (kind === "S" && type === "1" && x.bo) ev.push(Object.assign({ m: "sbV", blanket: x.bo }, base, stamp));
                 if (kind === "S" && type === "1" && quoteOf.has(no)) ev.push(Object.assign({ m: "sqV", quote: quoteOf.get(no), quoteGuess: !x.q }, base, stamp));
             }
@@ -186,7 +198,7 @@
                 let amt = x.a, approx = false;
                 if (amt == null && x.g != null) { amt = Math.round(x.g / 1.1 * 100) / 100; approx = true; }
                 ev.push({ m, kind, doc, no, key: m + "|" + no, date: x.d, hour: -1, time: "", user: x.u || "", party: x.c || "", br: x.b || "", sp: x.s || "",
-                    amt: amt == null ? null : amt, approx, qty: x.q, lines: x.l, order: x.o || "", via: x.i || "" });
+                    amt: amt == null ? null : amt, approx, qty: x.q, lines: x.l, order: x.o || "", via: x.i || "", au: (x.o && (d.docs[kind + "1|" + x.o] || {}).au) || "" });
             }
         };
         posted(d.sh, "sh", "S", "shipment"); posted(d.si, "si", "S", "invoice"); posted(d.sc, "sc", "S", "credit");
@@ -294,6 +306,7 @@
             case "branch": return [e.br || "", branchLabel(e.br)];
             case "party":  return [e.kind + "|" + e.party, partyName(e) + (e.kind === "P" ? " (supplier)" : "")];
             case "sp":     return [e.sp || "", e.sp || "(none)"];
+            case "au":     return [e.au || "", e.au ? userLabel(e.au) : "(no assigned user)"];
             case "period": return [bucket(e.date), bucketLabel(bucket(e.date))];
         }
         return ["", ""];
@@ -571,7 +584,7 @@
     function paintTiles(rows, ms) {
         const tot = node("tot", "Total"); rows.forEach(e => add(tot, e));
         const tilePick = S.pick && !S.pick.row ? S.pick.m : "";
-        $("saTiles").classList.toggle("has-pick", !!tilePick); $("saTiles").style.setProperty("--sa-n", ms.length > 12 ? Math.ceil(ms.length / 2) : ms.length);      // Sales + Purchasing together: two lines
+        $("saTiles").classList.toggle("has-pick", !!tilePick); $("saTiles").style.setProperty("--sa-n", ms.length > 14 ? Math.ceil(ms.length / 2) : ms.length);      // Sales + Purchasing together: two lines
         $("saTiles").innerHTML = ms.map(m => {
             const c = cnt(tot, m.k), a = amt(tot, m.k), people = new Set(rows.filter(e => e.m === m.k).map(e => e.user)).size;
             return `<div class="kpi ${m.tint}${tilePick === m.k ? " active" : ""}" data-sa-tile="${m.k}" title="Click to list these documents">
@@ -620,8 +633,8 @@
         $("saTable").querySelector("tbody").innerHTML = acc.length
             ? acc.join("") + `<tr class="ds-total" data-key="sa|total" data-label="All" data-row="[]"><td>Total</td>${cells(tot)}</tr>`
             : `<tr><td colspan="${ms.length + 3}" class="empty">Nothing recorded for this period and these filters.</td></tr>`;
-        $("saMeta").textContent = rows.length ? fmtInt(top.size) + " " + ({ user: ["employee", "employees"], branch: ["branch", "branches"], party: ["customer / supplier", "customers / suppliers"], sp: ["salesperson / purchaser", "salespeople / purchasers"], period: ["period", "periods"] })[S.view][top.size === 1 ? 0 : 1] + " · " + dateLabel(S.from) + " to " + dateLabel(S.to) : "";
-        $("saTableNote").textContent = "Orders assigned counts the sales orders raised in the period for the person in their Assigned User ID now, whoever raised them; it is not added into the All column. Blankets → orders counts each sales order made from a blanket order, for the person who made it; the link is read while the order is open, so orders already closed before 26 Nov 2026 are not in it. Deleted = removed from Wiise without a shipment, receipt or invoice (an order) or without becoming an order (a quote); it is counted for the person who removed it and is not added into the All column either. A document counts once per row however many times it was touched. “Changed” leaves out the first hour of the person who raised the order (that is part of raising it) and the fields Wiise fills in by itself on release and posting. Click a figure to list its documents"
+        $("saMeta").textContent = rows.length ? fmtInt(top.size) + " " + ({ user: ["employee", "employees"], branch: ["branch", "branches"], party: ["customer / supplier", "customers / suppliers"], au: ["assigned user", "assigned users"], sp: ["salesperson / purchaser", "salespeople / purchasers"], period: ["period", "periods"] })[S.view][top.size === 1 ? 0 : 1] + " · " + dateLabel(S.from) + " to " + dateLabel(S.to) : "";
+        $("saTableNote").textContent = "The assigned columns count the orders, quotes, blanket orders and purchase orders raised in the period for the person in their Assigned User ID now, whoever raised them; they are not added into the All column. To see who assigned what to whom, set View by to Employee and Then by to Assigned to. Blankets → orders counts each sales order made from a blanket order, for the person who made it; the link is read while the order is open, so orders already closed before 26 Nov 2026 are not in it. Deleted = removed from Wiise without a shipment, receipt or invoice (an order) or without becoming an order (a quote); it is counted for the person who removed it and is not added into the All column either. A document counts once per row however many times it was touched. “Changed” leaves out the first hour of the person who raised the order (that is part of raising it) and the fields Wiise fills in by itself on release and posting. Click a figure to list its documents"
             + (levels.length ? "; click a row to open it" + (levels.length > 1 ? ", then a row inside it to go a level deeper." : ".") : ".");
     }
 
@@ -786,8 +799,8 @@
         if (e.m === "sqV") bits.push("from quote " + e.quote + (e.quoteGuess ? " (matched by time and customer)" : ""));
         if (e.m === "sbV") bits.push("from blanket order " + e.blanket);
         if (MBY[e.m].gone) bits.push(e.raised ? "raised " + dateLabel(e.raised[0].slice(0, 10)) + " by " + userLabel(e.raised[1]) : "raised before the Change Log started");
-        if (e.m === "soA") bits.push("raised by " + userLabel(e.raised[1]));
-        if ((e.doc === "order" || e.doc === "quote" || e.doc === "blanket") && e.au && e.au !== e.user) bits.push("assigned to " + userLabel(e.au));
+        if (MBY[e.m].aside) bits.push("raised by " + userLabel(e.raised[1]));
+        if ((e.doc === "order" || e.doc === "quote" || e.doc === "blanket") && e.au && e.au !== e.user) bits.push("assigned to " + userLabel(e.au) + (e.auVia ? " (carried over from " + e.auVia + ")" : ""));
         if (e.doc === "blanket" && e.closed) bits.push("removed " + dateLabel(e.closed[0].slice(0, 10)) + " by " + userLabel(e.closed[1]));
         if (e.doc === "order" || e.doc === "quote") bits.push(e.open ? "still open" : e.closed ? (e.doc === "order" && e.dropped ? "deleted " : e.doc === "quote" && MBY[e.m].gone ? "deleted " : "closed ") + dateLabel(e.closed[0].slice(0, 10)) + " by " + userLabel(e.closed[1]) + (e.doc === "order" && e.dropped ? " with no shipment or invoice" : "") : "no longer open");
         if (e.via) bits.push("posted with invoice " + e.via);
