@@ -1955,8 +1955,8 @@
 
             <!-- Operations group: owner-only (Faik, 2026-11-25). Staff Activity = who raised,
                  changed, shipped, invoiced and received what (staff-activity.js). -->
-            <div class="group-label operationsNav" style="display:none;">Operations</div>
-            <a data-tab="staffActivity" class="operationsNav" style="display:none;">Staff Activity</a>
+            <div class="group-label staffActivityNav" style="display:none;">Operations</div>
+            <a data-tab="staffActivity" class="staffActivityNav" style="display:none;">Staff Activity</a>
             <a data-tab="itemChanges" class="operationsNav" style="display:none;">Item Changes</a>
             <a data-tab="customerChanges" class="operationsNav" style="display:none;">Customer Changes</a>
             <a data-tab="vendorChanges" class="operationsNav" style="display:none;">Vendor Changes</a>
@@ -17878,6 +17878,10 @@ const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPast
 const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChanges", "vendorChanges"]);
 const OPERATIONS_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
 function operationsAllowed() { return OPERATIONS_VIEWERS.has(currentSignInName()); }
+// Staff Activity ONLY (not the three Changes tabs): the Operations viewers plus
+// Emma and Trevor, added by Faik 2026-12-01. Nav class staffActivityNav.
+const STAFF_ACTIVITY_VIEWERS = new Set([...OPERATIONS_VIEWERS, "emmar@vicair.com.au", "trevorw@vicair.com.au"]);
+function staffActivityAllowed() { return STAFF_ACTIVITY_VIEWERS.has(currentSignInName()); }
 // The Finance group (P&L tab) has its own allow-list (Faik 2026-09-23).
 // Finance view (P&L tab + Overview reconciliation rows): Faik, Michael,
 // Daniel and Shane — approved by Faik 2026-10-03. Nobody else.
@@ -17969,7 +17973,9 @@ function updateRestrictedNav() {
     if (!show && RESTRICTED_TABS.has(state.tab)) setActiveTab("overview");
     const showOps = OPERATIONS_VIEWERS.has(user);
     document.querySelectorAll(".operationsNav").forEach(el => { el.style.display = showOps ? "" : "none"; });
-    if (!showOps && OPERATIONS_TABS.has(state.tab)) setActiveTab("overview");
+    const showSa = STAFF_ACTIVITY_VIEWERS.has(user);
+    document.querySelectorAll(".staffActivityNav").forEach(el => { el.style.display = showSa ? "" : "none"; });
+    if (!showOps && OPERATIONS_TABS.has(state.tab) && !(showSa && state.tab === "staffActivity")) setActiveTab("overview");
     // Owner-only trial UI: Help (?) and Tab View
     document.querySelectorAll(".ownerUi").forEach(el => { el.style.display = show ? "" : "none"; });
     // Shipped Not Invoiced figures are links to the tab, for everyone (Faik, 2026-11-18).

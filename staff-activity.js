@@ -89,7 +89,7 @@
     };
     const money0 = n => n == null || isNaN(n) ? "—" : new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(n);
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
-    const allowed = () => typeof operationsAllowed === "function" && operationsAllowed();
+    const allowed = () => typeof staffActivityAllowed === "function" && staffActivityAllowed();
 
     // ---------- dates ----------
     const today = () => (typeof melbourneTodayISO === "function" ? melbourneTodayISO() : new Date().toISOString().slice(0, 10));
