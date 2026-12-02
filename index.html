@@ -2344,13 +2344,24 @@
                  the two month-to-date panes use the Month-to-Date tab's figures,
                  the two tables use the run-rate engine. Faik, 2026-11-10. -->
             <section data-tab-content="dailySnapshot">
+                <!-- Month / Financial year / Calendar year switch: Faik and Daniel only (DS_PERIOD_VIEWERS).
+                     Always opens on Month; the morning email never uses it. Faik, 2026-12-02. -->
+                <div class="dsPeriodUi" id="dsPeriodWrap" style="display:none; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                    <span class="meta">Show</span>
+                    <div class="toggle" id="dsPeriodMode" title="Month = this calendar month (what everyone sees). Financial year = 1 July to 30 June. Calendar year = 1 January to 31 December. Every figure, target and run rate on this tab follows the choice.">
+                        <button type="button" data-period="month" class="active">Month</button>
+                        <button type="button" data-period="fy">Financial year</button>
+                        <button type="button" data-period="cy">Calendar year</button>
+                    </div>
+                    <span class="meta" id="dsPeriodNote"></span>
+                </div>
                 <div class="hint rr-hint"><span><strong id="dsMonth">—</strong> so far. <span id="dsAsOf"></span></span><span class="rr-tgt"><span class="rr-tgt-lbl">Targets</span><span id="dsTgtStatus" title="Read from the Sales Budgets-Targets folder on SharePoint">not loaded</span><button type="button" class="more-btn" id="dsTgtReload" title="Re-read the targets folder on SharePoint">↻</button></span></div>
                 <div id="dsEmpty" class="ds-empty" style="display:none;">
                     <div class="ds-empty-msg" id="dsEmptyMsg">No figures loaded yet. Pick a snapshot from <strong>Fast lookup</strong>, or click <strong>Load sales</strong> for live data.</div>
                 </div>
                 <div class="ds-top">
                     <div class="kpi k-rev ds-pane" id="dsPaneSales">
-                        <div class="label">Sales + Shipped Not Invoiced · month to date</div>
+                        <div class="label">Sales + Shipped Not Invoiced · <span id="dsSalesToDate">month to date</span></div>
                         <div class="value ds-big ds-tot-row"><span id="dsTotal">—</span><span class="ds-pct" id="dsTotPct"></span></div>
                         <div class="ds-split" id="dsSplitBar"><span class="ds-seg s1" id="dsSegSales"></span><span class="ds-seg s2" id="dsSegSni" data-sni-scope="month"></span><span class="ds-seg s3" id="dsSegBal"></span></div>
                         <div class="ds-parts">
@@ -2360,7 +2371,7 @@
                         </div>
                     </div>
                     <div class="kpi k-gp ds-pane" id="dsPaneGp">
-                        <div class="label">Gross Profit · month to date</div>
+                        <div class="label">Gross Profit · <span id="dsGpToDate">month to date</span></div>
                         <div class="value ds-big"><span id="dsGp">—</span><span class="ds-pct" id="dsGpp">—</span></div>
                         <div class="sub" id="dsGpSub">on invoiced sales</div>
                         <div class="ds-parts">
@@ -2372,7 +2383,7 @@
                     <div class="kpi k-rev"><div class="label">Total Selling Days</div><div class="value" id="dsSdTotal">—</div></div>
                     <div class="kpi k-inv"><div class="label">Selling Days Passed</div><div class="value" id="dsSdPassed">—</div></div>
                     <div class="kpi k-cust"><div class="label">Remaining Selling Days</div><div class="value" id="dsSdRemaining">—</div></div>
-                    <div class="kpi k-gpp"><div class="label">% Month Passed</div><div class="value" id="dsSdPct">—</div></div>
+                    <div class="kpi k-gpp"><div class="label" id="dsSdPctLbl">% Month Passed</div><div class="value" id="dsSdPct">—</div></div>
                 </div>
                 <!-- Branch table first, salesperson table under it, both full width with the
                      run-rate tabs' ten columns (Faik, 2026-11-10). Charts left out for now. -->
@@ -12766,7 +12777,15 @@ function renderReturns() {
 function runRateRows(opts, mk, sd) {
     const [selY, selM] = mk.split("-").map(Number);
     const fy = fiscalYear(mk + "-01");
-    const inMonth = (inv, yearOffset) => {
+    // opts.range = { lo, hi, months } (Daily Snapshot's year views): actuals over
+    // the calendar days lo → hi, the same days a year earlier for PY, and the
+    // target added up over the listed months. Without it: the one month mk.
+    const rg = opts.range || null;
+    const yearBack = (iso, n) => (parseInt(iso.slice(0, 4)) - n) + iso.slice(4);
+    const inMonth = rg ? (inv, yearOffset) => {
+        const day = String(inv.postingDate || "").slice(0, 10);
+        return day >= yearBack(rg.lo, yearOffset) && day <= yearBack(rg.hi, yearOffset);
+    } : (inv, yearOffset) => {
         const d = new Date(inv.postingDate);
         return d.getFullYear() === selY - yearOffset && d.getMonth() === selM - 1;
     };
@@ -12816,7 +12835,8 @@ function runRateRows(opts, mk, sd) {
         const py = pyByEntity.get(ent) || { sales: 0, cost: 0 };
         const cyVal = opts.metric === "sales" ? cy.sales : (cy.sales - cy.cost);
         const pyVal = opts.metric === "sales" ? py.sales : (py.sales - py.cost);
-        const target = opts.budget ? (salespersonBudgetTarget(opts.metric, mk, ent, opts.entity) || 0) : (getTarget(metricKey, fy, mk, ent) || 0);
+        const target = rg ? rg.months.reduce((t, k) => t + (salespersonBudgetTarget(opts.metric, k, ent, opts.entity) || 0), 0)
+            : opts.budget ? (salespersonBudgetTarget(opts.metric, mk, ent, opts.entity) || 0) : (getTarget(metricKey, fy, mk, ent) || 0);
         const rr = computeRunRate(cyVal, target, sd.total, sd.passed, sd.remaining);
         if (opts.budget && sd.isPast)   rr.status = closedStatus(cyVal, target);
         if (opts.budget && (sd.isFuture || !sd.passed)) rr.status = target > 0 ? "NOT STARTED" : "NO PLAN";   // also the first morning of a month: no selling day in the figures yet
@@ -14418,7 +14438,7 @@ function figuresDay() {
 }
 // The "Selling Days Passed" tile: the count, and under it which day the
 // count stops at, so nobody has to guess whether today is in it.
-function paintSdPassed(el, sd, mk) {
+function paintSdPassed(el, sd, mk, anyMonth) {   // anyMonth: the count runs over a whole year (Daily Snapshot year views)
     if (!el) return;
     el.textContent = fmtInt(sd.passed);
     let note = el.parentElement.querySelector(".sd-note");
@@ -14434,8 +14454,8 @@ function paintSdPassed(el, sd, mk) {
         else {
             // last selling day of this month the figures reach
             const last = new Date(fd.getFullYear(), fd.getMonth(), fd.getDate());
-            while (localISO(last).slice(0, 7) === mk && !isSellingDay(last)) last.setDate(last.getDate() - 1);
-            const reached = localISO(last).slice(0, 7) === mk && sd.passed > 0;
+            while ((anyMonth || localISO(last).slice(0, 7) === mk) && !isSellingDay(last)) last.setDate(last.getDate() - 1);
+            const reached = (anyMonth || localISO(last).slice(0, 7) === mk) && sd.passed > 0;
             text = "(" + (reached ? "to " + lbl(last) : "no selling day completed yet") + (todaySells ? "; today not counted, no sales in yet" : "") + ")";
         }
     }
@@ -14774,6 +14794,41 @@ function sellingDaysForMonthKey(mk, today) {
     else passed = sellingDaysInRange(start, today);
     return { total, passed, remaining: Math.max(0, total - passed), isPast: today > end, isFuture: today < start };
 }
+// The same position for any run of days (Daily Snapshot's year views).
+function sellingDaysForRange(start, end, today) {
+    const total = sellingDaysInRange(start, end);
+    const passed = today > end ? total : today < start ? 0 : sellingDaysInRange(start, today);
+    return { total, passed, remaining: Math.max(0, total - passed), isPast: today > end, isFuture: today < start };
+}
+// ---- Daily Snapshot: Month / Financial year / Calendar year (Faik, 2026-12-02) ----
+// A switch above the tab, shown to DS_PERIOD_VIEWERS only (Faik and Daniel).
+// It is never remembered: the tab opens on Month every time, and the morning
+// email calls dsSnapshotFigures() without a period, so it is always the month.
+//   fy = 1 July → 30 June holding today, cy = 1 January → 31 December.
+// Targets are the monthly targets of the workbook added up over the period.
+// Where the workbook does not budget every month of the period, the view is
+// narrowed to the budgeted months (sales, selling days and targets alike), so
+// actuals are never set against a target that covers fewer months; .note
+// says so on screen.
+const DS_PERIODS = { month: 1, fy: 1, cy: 1 };
+function dsPeriodWindow(period, today) {
+    const y = today.getFullYear(), mo = today.getMonth();
+    let start, end, label;
+    if (period === "fy") { const y0 = mo >= 6 ? y : y - 1; start = new Date(y0, 6, 1); end = new Date(y0 + 1, 6, 0); label = "Financial year " + y0 + "-" + String(y0 + 1).slice(2); }
+    else { start = new Date(y, 0, 1); end = new Date(y, 12, 0); label = "Calendar year " + y; }
+    const monthsOf = (a, b) => { const out = []; for (let d = new Date(a.getFullYear(), a.getMonth(), 1); d <= b; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) out.push(localISO(d).slice(0, 7)); return out; };
+    let months = monthsOf(start, end), note = "";
+    const budgeted = new Set([...spBudgetMonths("branch"), ...spBudgetMonths("salesperson")]);
+    const have = months.filter(k => budgeted.has(k));
+    if (have.length && have.length < months.length) {
+        const a = have[0].split("-").map(Number), b = have[have.length - 1].split("-").map(Number);
+        start = new Date(a[0], a[1] - 1, 1); end = new Date(b[0], b[1], 0);
+        months = monthsOf(start, end);
+        note = "The targets file covers " + monthLabelFromKey(have[0]) + " – " + monthLabelFromKey(have[have.length - 1]) + " of this year only, so sales, selling days and targets are all counted over those months.";
+    } else if (!have.length && spTargets.status === "ready") note = "The targets file holds no month of this year, so there is no target to compare with.";
+    const fmt = d => d.toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
+    return { period, start, end, months, note, label: label + " (" + fmt(start) + " – " + fmt(end) + ")", word: period === "fy" ? "financial year" : "calendar year" };
+}
 
 // ============================================================
 // DAILY SNAPSHOT (landing tab; Faik, 2026-11-10)
@@ -14784,11 +14839,14 @@ function sellingDaysForMonthKey(mk, today) {
 // Nothing is calculated differently here; it is a summary view.
 // The morning email mirrors this tab — keep the two in step.
 // ============================================================
-function dsSnapshotFigures() {
-    const m = mtdTotals();
+function dsSnapshotFigures(period) {
+    // period: "fy" | "cy" for the year views; anything else = this month (the email's call).
+    const win = (period === "fy" || period === "cy") ? dsPeriodWindow(period, new Date()) : null;
+    const m = mtdTotals(win);
     const mEndISO = m.fmtLocalYMD(new Date(m.today.getFullYear(), m.today.getMonth() + 1, 0));
     const inMonth = iso => { if (!iso) return false; const k = String(iso).substring(0, 10); return k >= m.mStartISO && k <= mEndISO; };
-    const pipe = computePipelineOrders(inMonth);
+    // Year views: everything shipped and not invoiced, whatever its date (Faik, 2026-12-02).
+    const pipe = computePipelineOrders(win ? () => true : inMonth);
     const sales = m.totSales, sni = pipe.sniAmt, gp = m.totGp;
     const gpPct = sales ? gp / sales : 0;
     // Margin sitting in shipped-not-invoiced: order-line cost when the
@@ -14797,9 +14855,12 @@ function dsSnapshotFigures() {
     const sniGp = sniGpExact ? sni - pipe.sniCost : sni * gpPct;
     const total = sales + sni, gpAll = gp + sniGp;
     const mk = localISO(m.today).slice(0, 7);
-    const sd = sellingDaysForMonthKey(mk, figuresDay());   // counted to the last day the figures cover
+    const sd = win ? sellingDaysForRange(win.start, win.end, figuresDay())
+                   : sellingDaysForMonthKey(mk, figuresDay());   // counted to the last day the figures cover
+    const range = win ? { lo: localISO(win.start), hi: localISO(win.end), months: win.months } : undefined;
+    const kitWin = win ? { mStart: win.start, today: win.end < m.today ? win.end : m.today } : m;
     const table = entity => {
-        const rows = runRateRows({ metric: "sales", entity, budget: true }, mk, sd);
+        const rows = runRateRows({ metric: "sales", entity, budget: true, range }, mk, sd);
         let cy = 0, py = 0, target = 0;
         for (const r of rows) { cy += r.cyVal; py += r.pyVal; target += r.target; }
         const t = computeRunRate(cy, target, sd.total, sd.passed, sd.remaining);
@@ -14807,11 +14868,12 @@ function dsSnapshotFigures() {
         if (!sd.passed && target > 0) t.status = "NOT STARTED";
         return { rows, total: t };
     };
-    return { mk, sd, monthLabel: m.mStart.toLocaleDateString("en-AU", { month: "long", year: "numeric" }),
+    return { mk, sd, period: win ? period : "month", win,
+             monthLabel: win ? win.label : m.mStart.toLocaleDateString("en-AU", { month: "long", year: "numeric" }),
              sales, sni, total, gp, gpPct, gpAll, gpAllPct: total ? gpAll / total : 0, sniGp, sniGpExact,
              invoices: m.totInv, sniOrders: pipe.sniCount, cost: sales - gp,
              branch: table("branch"), salesperson: table("salesperson"),
-             kits: DS_KIT_TARGETS.map(g => dsKitFigures(g, m, sd)) };
+             kits: DS_KIT_TARGETS.map(g => dsKitFigures(g, kitWin, sd, win ? win.months.length : 1)) };
 }
 // ============================================================
 // SHIPPED NOT INVOICED tab (open to everyone; Faik, 2026-11-18)
@@ -15169,7 +15231,7 @@ function dsPaintTable(tableId, entity, data, sd) {
     const body = data.rows.map(r => "<tr>" + cells(r, false) + "</tr>").join("");
     document.querySelector("#" + tableId + " tbody").innerHTML = body
         ? body + '<tr class="ds-total">' + cells(data.total, true) + "</tr>"
-        : '<tr><td colspan="10" class="empty">No data this month.</td></tr>';
+        : '<tr><td colspan="10" class="empty">' + (sd.yearView ? "No data in this period." : "No data this month.") + '</td></tr>';
 }
 // ---- Kit quantity targets at the foot of the Daily Snapshot (Faik, 2026-11-10) ----
 // A combined monthly QUANTITY target over a fixed list of item codes;
@@ -15184,7 +15246,9 @@ const DS_KIT_TARGETS = [
     { key: "airtouch", title: "AirTouch Kit Targets", target: 120, items: ["AT5-1-8ZNE", "AT5-9-16ZNE", "AT2-1-8ZNE", "AT2-9-16ZNE"] },
     { key: "omniflow", title: "Omniflow Targets",     target: 150, items: ["5W50", "3W40", "4W40", "2W40", "6W50"] },
 ];
-function dsKitFigures(group, m, sd) {
+function dsKitFigures(group, m, sd, monthsCount) {
+    // monthsCount > 1 (Daily Snapshot's year views): the monthly target times the months of the period.
+    const nMonths = monthsCount > 1 ? monthsCount : 1, tgt = group.target * nMonths;
     const want = new Map(group.items.map(c => [c.toUpperCase(), c]));
     const spNames = spBudgetNames("salesperson"), fl = state.filters;
     const node = (key, label) => ({ key, label, qty: 0, sales: 0, docs: new Set(), branches: new Set(), kids: new Map() });
@@ -15216,11 +15280,11 @@ function dsKitFigures(group, m, sd) {
     const rows = [...items.values()].map(finish);
     const qty = rows.reduce((s, r) => s + r.qty, 0), sales = rows.reduce((s, r) => s + r.sales, 0);
     const docs = new Set(); rows.forEach(r => r.docs.forEach(x => docs.add(x)));
-    const rr = computeRunRate(qty, group.target, sd.total, sd.passed, sd.remaining);
-    rr.balance = qty - group.target;   // + when over target, − when behind (as the run-rate tables)
-    if (sd.isPast) rr.status = qty >= group.target ? "TARGET MET" : "TARGET MISSED";   // a finished month (AirTouch & Omniflow Targets tab)
+    const rr = computeRunRate(qty, tgt, sd.total, sd.passed, sd.remaining);
+    rr.balance = qty - tgt;   // + when over target, − when behind (as the run-rate tables)
+    if (sd.isPast) rr.status = qty >= tgt ? "TARGET MET" : "TARGET MISSED";   // a finished month (AirTouch & Omniflow Targets tab)
     if (sd.isFuture || !sd.passed) rr.status = "NOT STARTED";                                        // no selling day of the month is in the figures yet
-    return Object.assign({ key: group.key, title: group.title, target: group.target, rows, qty, sales, docs: docs.size }, rr);
+    return Object.assign({ key: group.key, title: group.title, target: tgt, months: nMonths, perMonth: group.target, rows, qty, sales, docs: docs.size }, rr);
 }
 // hostId: where the panels go — the Daily Snapshot's #dsKits by default,
 // or one pane of the AirTouch & Omniflow Targets tab.
@@ -15287,9 +15351,9 @@ function dsPaintKits(kits, loaded, sd, hostId) {
         const bal = !loaded ? "—" : `<i style="font-style:normal; color:${k.balance >= 0 ? "#2e7d32" : "#c62828"};">${k.balance >= 0 ? "+" : "−"}${q(Math.abs(k.balance))}</i>`;
         const bar = !loaded ? "—" : `<span class="rr-bar b${rrPctBand(k.pctAchieved)}" title="${fmtPct(k.pctAchieved)} of target"><span class="rr-fill" style="width:${Math.max(0, Math.min(100, k.pctAchieved * 100)).toFixed(1)}%;"></span><span class="rr-lbl">${fmtPct(k.pctAchieved)}</span></span>`;
         return `<div class="panel ds-kit-panel" id="${idp}_${k.key}">
-            <div class="panel-header"><h2 title="Click a code in the table to see who sold it">${escapeHtml(k.title)} <span class="ds-kit-tgt">(target ${fmtInt(k.target)} units a month, all codes together)</span></h2><span class="rr-legend" title="% Achieved = units sold ÷ target"><span class="b0">&lt; 50%</span><span class="b1">50–99%</span><span class="b2">100%+</span></span>${hostId === "dsKits" ? '<button type="button" class="more-btn" data-ds-goto="kitTargets" title="Open the AirTouch & Omniflow Targets tab, with month selector and charts">Full tab →</button>' : ""}</div>
+            <div class="panel-header"><h2 title="Click a code in the table to see who sold it">${escapeHtml(k.title)} <span class="ds-kit-tgt">(target ${k.months > 1 ? fmtInt(k.target) + " units for the " + k.months + " months, " + fmtInt(k.perMonth) + " a month" : fmtInt(k.target) + " units a month"}, all codes together)</span></h2><span class="rr-legend" title="% Achieved = units sold ÷ target"><span class="b0">&lt; 50%</span><span class="b1">50–99%</span><span class="b2">100%+</span></span>${hostId === "dsKits" ? '<button type="button" class="more-btn" data-ds-goto="kitTargets" title="Open the AirTouch & Omniflow Targets tab, with month selector and charts">Full tab →</button>' : ""}</div>
             <div class="ds-kit-sum">
-                ${stat(sd.isPast ? "Sold in the month" : "Sold this month", loaded ? q(k.qty) : "—")}${stat("Target", fmtInt(k.target))}${stat("Balance", bal)}
+                ${stat(k.months > 1 ? "Sold in the period" : sd.isPast ? "Sold in the month" : "Sold this month", loaded ? q(k.qty) : "—")}${stat("Target", fmtInt(k.target))}${stat("Balance", bal)}
                 ${stat("Target a day", perDay(k.targetDaily))}${stat("Actual a day", loaded ? perDay(k.actualDaily) : "—")}
                 ${stat("Required a day", !loaded ? "—" : !sd.remaining ? "n/a" : perDay(Math.max(0, k.requiredDaily)))}
                 <div class="ds-kit-grp"><div class="ds-kit-stat ds-kit-pct"><span>% Achieved</span><b>${bar}</b></div>${stat("Status", loaded ? kitBadge(k.status) : "—")}</div>
@@ -15441,7 +15505,35 @@ function renderDailySnapshot() {
         document.querySelectorAll("[data-ds-goto]").forEach(b => b.addEventListener("click", () => setActiveTab(b.dataset.dsGoto)));
         $("dsEmpty").dataset.wired = "1";
     }
-    const f = dsSnapshotFigures();
+    // Month / Financial year / Calendar year: only for DS_PERIOD_VIEWERS, never stored.
+    const period = dsPeriodAllowed() && DS_PERIODS[state.dsPeriod] ? state.dsPeriod : "month";
+    const pm = $("dsPeriodMode");
+    if (!pm.dataset.wired) {
+        pm.addEventListener("click", e => {
+            const b = e.target.closest("button[data-period]");
+            if (!b || !dsPeriodAllowed()) return;
+            state.dsPeriod = b.dataset.period;
+            renderCurrentTab();
+        });
+        pm.dataset.wired = "1";
+    }
+    pm.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.period === period));
+    const f = dsSnapshotFigures(period);
+    const yearView = f.period !== "month";
+    f.sd.yearView = yearView;
+    $("dsPeriodNote").textContent = yearView ? f.win.note : "";
+    // Wording that names the period
+    $("dsSalesToDate").textContent = $("dsGpToDate").textContent = yearView ? f.win.word + " to date" : "month to date";
+    $("dsSdPctLbl").textContent = yearView ? "% Year Passed" : "% Month Passed";
+    document.querySelectorAll('section[data-tab-content="dailySnapshot"] [data-sni-scope]').forEach(el => { el.dataset.sniScope = yearView ? "all" : "month"; });
+    for (const id of ["dsBrTable", "dsSpTable"]) {
+        const th = k => document.querySelector("#" + id + ' th[data-sort="' + k + '"]');
+        th("pyVal").textContent = yearView ? "Sales For Period PY" : "Sales For Month PY";
+        th("pyVal").title = yearView ? "The same period one year earlier, as far as the loaded figures go back" : "Same month last year";
+        th("cyVal").textContent = yearView ? "Sales For Period" : "Sales For Month";
+        th("target").title = yearView ? "Targets file, the months of the period added up" : "Targets file";
+        th("targetDaily").title = yearView ? "Target ÷ selling days in the period" : "Target ÷ selling days in month";
+    }
     $("dsMonth").textContent = f.monthLabel;
     const loaded = state.invoices.length > 0;
     $("dsEmpty").style.display = loaded ? "none" : "";
@@ -15450,6 +15542,7 @@ function renderDailySnapshot() {
         if (state.dataAsOf) asOf = "Figures as of " + state.dataAsOf.slice(11).replace(/^24:/, "00:") + " on " + fmtDate(state.dataAsOf.slice(0, 10)) + " (snapshot).";
         else asOf = "Live figures from Wiise.";
         if (state.loadedTo && state.loadedTo < f.mk + "-01") asOf += " The loaded period ends before this month, so the month is empty — use Fast lookup or reload.";
+        if (yearView && state.loadedFrom && String(state.loadedFrom).slice(0, 10) > localISO(f.win.start)) asOf += " The loaded figures start on " + fmtDate(String(state.loadedFrom).slice(0, 10)) + ", so sales before that day are missing from this view.";
     }
     $("dsAsOf").textContent = asOf;
 
@@ -15515,7 +15608,7 @@ function renderDailySnapshot() {
         : "adds " + fmtMoneyFull(f.sniGp) + ", assuming shipped goods earn the same margin";
 
     $("dsSdTotal").textContent = fmtInt(f.sd.total);
-    paintSdPassed($("dsSdPassed"), f.sd, f.mk);
+    paintSdPassed($("dsSdPassed"), f.sd, f.mk, yearView);
     $("dsSdRemaining").textContent = fmtInt(f.sd.remaining);
     $("dsSdPct").textContent = f.sd.total ? fmtPct(f.sd.passed / f.sd.total) : "—";
 
@@ -15528,9 +15621,12 @@ function renderDailySnapshot() {
 // ============================================================
 // Month-to-date figures (1st of this month → now), no DOM: shared by the
 // Month-to-Date tab and the Daily Snapshot tab so they always agree.
-function mtdTotals() {
+function mtdTotals(win) {
+    // win = { start, end } (Daily Snapshot's year views): the same figures over
+    // start → today (or → end once the period is over). Without it: this month.
     const today = new Date();
-    const mStart = startOfMonth(today);
+    const mStart = win && win.start ? win.start : startOfMonth(today);
+    const hiDay = win && win.end && win.end < today ? win.end : today;
     // MTD owns its own date scope — 1st of this month → now — so the
     // toolbar From/To doesn't matter here. We still honour the
     // non-date filters (salesperson / customer / location / item /
@@ -15539,7 +15635,7 @@ function mtdTotals() {
     // Compared as calendar days (YYYY-MM-DD). A posting date has no time of
     // day and parses as 11 AM Melbourne, so "date <= now" used to leave
     // today's invoices out until 11 AM (fixed 2026-11-11).
-    const dayLo = localISO(mStart), dayHi = localISO(today);
+    const dayLo = localISO(mStart), dayHi = localISO(hiDay);
     const rows = state.invoices.filter(inv => {
         const day = String(inv.postingDate || "").slice(0, 10);
         if (!(day >= dayLo && day <= dayHi)) return false;
@@ -15562,7 +15658,7 @@ function mtdTotals() {
     };
     const dateField = state.veDateField || "postingDate";
     const mStartISO = fmtLocalYMD(mStart);
-    const todayISO  = fmtLocalYMD(today);
+    const todayISO  = fmtLocalYMD(hiDay);
     let mtdVECost = 0, mtdVEQty = 0;
     let haveMtdVE = false;
     if (state.valueEntries && state.valueEntries.length) {
@@ -17878,6 +17974,11 @@ const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPast
 const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChanges", "vendorChanges"]);
 const OPERATIONS_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
 function operationsAllowed() { return OPERATIONS_VIEWERS.has(currentSignInName()); }
+// Daily Snapshot's Month / Financial year / Calendar year switch (class
+// dsPeriodUi): Faik and Daniel only (Faik, 2026-12-02). Everyone else has no
+// switch and always sees the month.
+const DS_PERIOD_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
+function dsPeriodAllowed() { return DS_PERIOD_VIEWERS.has(currentSignInName()); }
 // Staff Activity ONLY (not the three Changes tabs): the Operations viewers plus
 // Emma and Trevor, added by Faik 2026-12-01. Nav class staffActivityNav.
 const STAFF_ACTIVITY_VIEWERS = new Set([...OPERATIONS_VIEWERS, "emmar@vicair.com.au", "trevorw@vicair.com.au"]);
@@ -17973,6 +18074,9 @@ function updateRestrictedNav() {
     if (!show && RESTRICTED_TABS.has(state.tab)) setActiveTab("overview");
     const showOps = OPERATIONS_VIEWERS.has(user);
     document.querySelectorAll(".operationsNav").forEach(el => { el.style.display = showOps ? "" : "none"; });
+    const showDsPeriod = DS_PERIOD_VIEWERS.has(user);
+    document.querySelectorAll(".dsPeriodUi").forEach(el => { el.style.display = showDsPeriod ? "flex" : "none"; });
+    if (!showDsPeriod && state.dsPeriod && state.dsPeriod !== "month") { state.dsPeriod = "month"; if (state.tab === "dailySnapshot") renderCurrentTab(); }
     const showSa = STAFF_ACTIVITY_VIEWERS.has(user);
     document.querySelectorAll(".staffActivityNav").forEach(el => { el.style.display = showSa ? "" : "none"; });
     if (!showOps && OPERATIONS_TABS.has(state.tab) && !(showSa && state.tab === "staffActivity")) setActiveTab("overview");
