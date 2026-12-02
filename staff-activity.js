@@ -155,6 +155,7 @@
             }
             if (best) { quoteOf.set(key.slice(3), best.no); turned.add(best.no); }
         }
+        const orderOfQuote = new Map(); for (const [o, q] of quoteOf) orderOfQuote.set(q, o);
         for (const key in d.docs) {
             const x = d.docs[key], kind = key[0], type = key[1], no = key.slice(3);
             if (type !== "1" && !(kind === "S" && (type === "0" || type === "4"))) continue;       // orders, sales quotes and blanket sales orders
@@ -168,7 +169,17 @@
                 if (b && b.au) { au = b.au; auVia = "blanket order " + x.bo; }
                 else if (q && q.au) { au = q.au; auVia = "quote " + quoteOf.get(no); }
             }
-            const base = { kind, no, key, party: x.cu || linked.c || "", br: x.br || linked.b || "", sp: x.sp != null ? x.sp : (linked.s || ""),
+            // Branch: its own, else the one its shipments / invoices carry, else the one on the
+            // quote or blanket order it was made from (an order) or on the order it became (a quote).
+            let br = x.br || linked.b || "";
+            if (!br && kind === "S" && type === "1") {
+                const b = x.bo && d.docs["S4|" + x.bo], q = quoteOf.has(no) && d.docs["S0|" + quoteOf.get(no)];
+                br = (b && b.br) || (q && q.br) || "";
+            } else if (!br && kind === "S" && type === "0" && orderOfQuote.has(no)) {
+                const on = orderOfQuote.get(no), o = d.docs["S1|" + on];
+                br = (o && o.br) || (siO.get(on) || {}).b || (shO.get(on) || {}).b || "";
+            }
+            const base = { kind, no, key, party: x.cu || linked.c || "", br, sp: x.sp != null ? x.sp : (linked.s || ""),
                 amt: x.a != null ? x.a : (inv ? Math.round(inv.a * 100) / 100 : null), au, auVia, open: !!x.o, closed: x.d || null, doc: type === "1" ? "order" : type === "4" ? "blanket" : "quote", dropped: !!x.d && !inv && !goods };
             if (x.c) {
                 const stamp = { date: x.f[0].slice(0, 10), hour: +x.f[0].slice(11, 13), time: x.f[0].slice(11, 16), user: x.f[1] };

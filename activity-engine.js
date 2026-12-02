@@ -84,7 +84,7 @@ async function activityTopUp(st, env) {
         const [live, gone, goneParty] = await Promise.all([
             odata("ChangeLogEntries", clBase + " and Type_of_Change ne 'Deletion'", CL_SEL, "Change log"),
             odata("ChangeLogEntries", clBase + " and Type_of_Change eq 'Deletion' and Field_No eq 3", CL_SEL, "Change log (closed)"),
-            odata("ChangeLogEntries", clBase + " and Type_of_Change eq 'Deletion' and (Field_No eq 2 or Field_No eq 151)", CL_SEL, "Change log (closed, party)"),
+            odata("ChangeLogEntries", clBase + " and Type_of_Change eq 'Deletion' and (Field_No eq 2 or Field_No eq 151 or Field_No eq 28)", CL_SEL, "Change log (closed, party)"),
         ]);
         if (!gone.length && live.length > 3000) warn("  [Change log] no closing lines among " + live.length + " lines — check the Field_No 3 filter");
         clRows = live.concat(gone, goneParty);
@@ -97,7 +97,8 @@ async function activityTopUp(st, env) {
     const fieldIdx = new Map(st.fields.map((c, i) => [c, i]));
     const fIdx = (cap) => { if (!fieldIdx.has(cap)) { fieldIdx.set(cap, st.fields.length); st.fields.push(cap); } return fieldIdx.get(cap); };
     const capFreq = { S: new Map(), P: new Map() };
-    let clParty = 0;
+    let clParty = 0, clBranch = 0;
+    const clFrom = cur.cl;
     let clCreated = 0, clDeleted = 0, clEdits = 0, clSkipped = 0, clMax = cur.cl, logFrom = st.meta.logFrom || "";
     const seenDel = new Set();
     for (const r of clRows) {
@@ -114,9 +115,13 @@ async function activityTopUp(st, env) {
         if (!d) { d = st.docs[key] = { f: [ts, user], f0: sec, c: 0, n: 0 }; if (r.Type_of_Change === "Deletion") d.fd = 1; }      // fd: first seen as it was removed
         d.n++;
         if (r.Type_of_Change === "Deletion") {
-            if (r.Field_No === 2 || r.Field_No === 151) {
+            if (r.Field_No === 2 || r.Field_No === 151 || r.Field_No === 28) {
                 const v = String(r.Old_Value == null ? "" : r.Old_Value).trim();
                 if (r.Field_No === 2) { if (v && !d.cu) { d.cu = v; clParty++; } }       // the customer / vendor the removed document was for
+                // field 28 Location Code: the branch the document had as it was removed. Wiise fills the
+                // branch in as a document is created and logs no line for that, so for a document that
+                // came and went between two robot runs this is the only place its branch is written down.
+                else if (r.Field_No === 28) { if (v && d.br !== v) { d.br = v; clBranch++; } }
                 else if (v) d.q = v;                                                    // field 151 Quote No.: the quote the order was made from
                 if (seenDel.has(key) || clSplit) { d.n--; continue; }
             }
@@ -142,6 +147,23 @@ async function activityTopUp(st, env) {
         const e = d.e[ek] || (d.e[ek] = [0, []]);
         e[0]++;
         const fi = fIdx(cap); if (!e[1].includes(fi)) e[1].push(fi);
+    }
+    // Documents removed before the branch was read from their removal lines: read once (robot only).
+    if (!light && !st.meta.delBr) {
+        try {
+            if (clFrom > 0) {
+                const old = await odata("ChangeLogEntries", "Entry_No le " + clFrom + " and (Table_No eq 36 or Table_No eq 38) and Type_of_Change eq 'Deletion' and Field_No eq 28", CL_SEL, "Change log (closed, branch)");
+                let got = 0;
+                for (const r of old) {
+                    if ((r.Table_No !== 36 && r.Table_No !== 38) || r.Type_of_Change !== "Deletion" || r.Field_No !== 28 || r.Entry_No > clFrom) continue;
+                    const d = st.docs[(r.Table_No === 36 ? "S" : "P") + String(r.Primary_Key_Field_1_Value || "") + "|" + String(r.Primary_Key_Field_2_Value || "")];
+                    const v = String(r.Old_Value == null ? "" : r.Old_Value).trim();
+                    if (d && v && d.br !== v) { d.br = v; got++; }
+                }
+                log("Change log: " + old.length + " earlier removal lines read once · " + got + " removed documents given their branch");
+            }
+            st.meta.delBr = 1;
+        } catch (e) { warn("  [Change log (closed, branch)] not readable: " + String(e.message || e).slice(0, 140)); }
     }
     cur.cl = clMax; st.meta.logFrom = logFrom;
     // "Just raised", second rule: by document number. An order made from a
@@ -174,7 +196,7 @@ async function activityTopUp(st, env) {
             if (m != null && p[1] > m) { d.c = 2; clByNo++; }
         }
     }
-    log("Change log: " + clRows.length + " lines read (" + clSkipped + " skipped) · " + clCreated + " documents raised (+" + clByNo + " more by their number) · " + clDeleted + " closed · " + clEdits + " later changes · " + clParty + " closed documents given their customer / vendor · log starts " + (logFrom || "?").slice(0, 10));
+    log("Change log: " + clRows.length + " lines read (" + clSkipped + " skipped) · " + clCreated + " documents raised (+" + clByNo + " more by their number) · " + clDeleted + " closed · " + clEdits + " later changes · " + clParty + " closed documents given their customer / vendor · " + clBranch + " given their branch · log starts " + (logFrom || "?").slice(0, 10));
     for (const k of ["S", "P"]) {
         const top = [...capFreq[k]].sort((a, b) => b[1] - a[1]).slice(0, 30).map(x => x[0] + " " + x[1]).join(" · ");
         if (top) log("  later changes by field (" + (k === "S" ? "sales" : "purchase") + "): " + top);
