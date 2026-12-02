@@ -2344,11 +2344,11 @@
                  the two month-to-date panes use the Month-to-Date tab's figures,
                  the two tables use the run-rate engine. Faik, 2026-11-10. -->
             <section data-tab-content="dailySnapshot">
-                <!-- Month / Financial year / Calendar year switch: Faik and Daniel only (DS_PERIOD_VIEWERS).
+                <!-- Month / Financial year / Calendar year switch: open to everyone (see dsPeriodAllowed).
                      Always opens on Month; the morning email never uses it. Faik, 2026-12-02. -->
                 <div class="dsPeriodUi" id="dsPeriodWrap" style="display:none; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
                     <span class="meta">Show</span>
-                    <div class="toggle" id="dsPeriodMode" title="Month = this calendar month (what everyone sees). Financial year = 1 July to 30 June. Calendar year = 1 January to 31 December. Every figure, target and run rate on this tab follows the choice.">
+                    <div class="toggle" id="dsPeriodMode" title="Month = this calendar month. Financial year = 1 July to 30 June. Calendar year = 1 January to 31 December. Every figure, target and run rate on this tab follows the choice.">
                         <button type="button" data-period="month" class="active">Month</button>
                         <button type="button" data-period="fy">Financial year</button>
                         <button type="button" data-period="cy">Calendar year</button>
@@ -14801,7 +14801,7 @@ function sellingDaysForRange(start, end, today) {
     return { total, passed, remaining: Math.max(0, total - passed), isPast: today > end, isFuture: today < start };
 }
 // ---- Daily Snapshot: Month / Financial year / Calendar year (Faik, 2026-12-02) ----
-// A switch above the tab, shown to DS_PERIOD_VIEWERS only (Faik and Daniel).
+// A switch above the tab, shown to everyone.
 // It is never remembered: the tab opens on Month every time, and the morning
 // email calls dsSnapshotFigures() without a period, so it is always the month.
 //   fy = 1 July → 30 June holding today, cy = 1 January → 31 December.
@@ -15505,7 +15505,7 @@ function renderDailySnapshot() {
         document.querySelectorAll("[data-ds-goto]").forEach(b => b.addEventListener("click", () => setActiveTab(b.dataset.dsGoto)));
         $("dsEmpty").dataset.wired = "1";
     }
-    // Month / Financial year / Calendar year: only for DS_PERIOD_VIEWERS, never stored.
+    // Month / Financial year / Calendar year: for everyone, never stored.
     const period = dsPeriodAllowed() && DS_PERIODS[state.dsPeriod] ? state.dsPeriod : "month";
     const pm = $("dsPeriodMode");
     if (!pm.dataset.wired) {
@@ -17975,10 +17975,10 @@ const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChange
 const OPERATIONS_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
 function operationsAllowed() { return OPERATIONS_VIEWERS.has(currentSignInName()); }
 // Daily Snapshot's Month / Financial year / Calendar year switch (class
-// dsPeriodUi): Faik and Daniel only (Faik, 2026-12-02). Everyone else has no
-// switch and always sees the month.
+// dsPeriodUi): first Faik and Daniel only, opened to everyone the same day (Faik, 2026-12-02). It has no
+// memory: the tab opens on Month every time.
 const DS_PERIOD_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
-function dsPeriodAllowed() { return DS_PERIOD_VIEWERS.has(currentSignInName()); }
+function dsPeriodAllowed() { return true; } // open to everyone (Faik, 2026-12-02); DS_PERIOD_VIEWERS kept for reference
 // Staff Activity ONLY (not the three Changes tabs): the Operations viewers plus
 // Emma and Trevor, added by Faik 2026-12-01. Nav class staffActivityNav.
 const STAFF_ACTIVITY_VIEWERS = new Set([...OPERATIONS_VIEWERS, "emmar@vicair.com.au", "trevorw@vicair.com.au"]);
@@ -18074,7 +18074,7 @@ function updateRestrictedNav() {
     if (!show && RESTRICTED_TABS.has(state.tab)) setActiveTab("overview");
     const showOps = OPERATIONS_VIEWERS.has(user);
     document.querySelectorAll(".operationsNav").forEach(el => { el.style.display = showOps ? "" : "none"; });
-    const showDsPeriod = DS_PERIOD_VIEWERS.has(user);
+    const showDsPeriod = dsPeriodAllowed();
     document.querySelectorAll(".dsPeriodUi").forEach(el => { el.style.display = showDsPeriod ? "flex" : "none"; });
     if (!showDsPeriod && state.dsPeriod && state.dsPeriod !== "month") { state.dsPeriod = "month"; if (state.tab === "dailySnapshot") renderCurrentTab(); }
     const showSa = STAFF_ACTIVITY_VIEWERS.has(user);
