@@ -57,12 +57,15 @@ async function activityTopUp(st, env) {
         light || !env.users ? [] : env.users().catch(e => { warn("  [Users] not readable: " + e.message.slice(0, 120)); return []; }),
         light ? [] : api("customers?$select=number,displayName", "Customers"),
         light ? [] : api("vendors?$select=number,displayName", "Vendors"),
-        light ? [] : api("locations?$select=code,displayName", "Locations").catch(() => []),
+        light ? [] : api("locations?$select=id,code,displayName", "Locations").catch(() => []),
     ]);
     for (const u of users) if (u.userName) st.users[upper(u.userName)] = u.displayName || u.userName;
     for (const c of custs) if (c.number) st.cust[c.number] = c.displayName || "";
     for (const v of vends) if (v.number) st.vend[v.number] = v.displayName || "";
     for (const l of locs) if (l.code) st.locs[l.code] = l.displayName || l.code;
+    // location id → branch code: the open documents below name their branch by id only
+    st.locIds = st.locIds || {};
+    for (const l of locs) if (l.code && l.id) st.locIds[String(l.id).toLowerCase()] = l.code;
     log("Names: " + users.length + " users · " + custs.length + " customers · " + vends.length + " vendors · " + locs.length + " locations");
 
     // =====================================================
@@ -436,17 +439,32 @@ async function activityTopUp(st, env) {
     // =====================================================
     const since = "postingDate ge " + recentFrom;
     const quiet = (p, label) => api(p, label).catch(e => { warn("  [" + label + "] not readable: " + e.message.slice(0, 140)); return []; });
+    // Open documents come with the branch of each line. Wiise fills the branch in
+    // by itself as a document is created (from the customer, the user's setup, the
+    // quote or blanket order it was made from) and writes no Change Log line for
+    // that, so the open document itself is the only place to read it before
+    // anything is posted. If Wiise refuses the lines, the plain list is read as before.
+    const openDocs = (p, lines, label) => api(p + "&$expand=" + lines + "($select=locationId)", label).then(rows => { for (const r of rows) r._lines = r[lines] || []; return rows; })
+        .catch(e => { warn("  [" + label + "] lines not readable (" + String(e.message || e).slice(0, 120) + ") — read without their branch"); return quiet(p, label); });
+    const branchOf = (o) => {
+        if (o.locationCode) return String(o.locationCode).trim();
+        const n = new Map(); let best = "", top = 0;
+        for (const ln of (o._lines || [])) { const c = st.locIds[String(ln.locationId || "").toLowerCase()]; if (!c) continue; const k = (n.get(c) || 0) + 1; n.set(c, k); if (k > top) { top = k; best = c; } }
+        return best;                                    // the branch most of its lines sit in
+    };
     const [shH, siH, prH, piH, pcH, openSo, openPo, openSq, openSb] = await Promise.all([
         quiet("salesShipments?$select=number,orderNumber&$filter=" + encodeURIComponent(since), "Shipment headers"),
         quiet("salesInvoices?$select=number,orderNumber&$filter=" + encodeURIComponent(since), "Invoice headers"),
         quiet("purchaseReceipts?$select=number,orderNumber&$filter=" + encodeURIComponent(since), "Receipt headers"),
         quiet("purchaseInvoices?$select=number,orderNumber,totalAmountExcludingTax&$filter=" + encodeURIComponent(since), "Purchase invoice headers"),
         quiet("purchaseCreditMemos?$select=number,totalAmountExcludingTax&$filter=" + encodeURIComponent(since), "Purchase credit memo headers"),
-        quiet("salesOrders?$select=number,totalAmountExcludingTax,customerNumber", "Open sales orders"),
-        quiet("purchaseOrders?$select=number,totalAmountExcludingTax,vendorNumber", "Open purchase orders"),
-        quiet("salesQuotes?$select=number,totalAmountExcludingTax,customerNumber", "Open sales quotes"),
+        openDocs("salesOrders?$select=number,totalAmountExcludingTax,customerNumber", "salesOrderLines", "Open sales orders"),
+        openDocs("purchaseOrders?$select=number,totalAmountExcludingTax,vendorNumber", "purchaseOrderLines", "Open purchase orders"),
+        openDocs("salesQuotes?$select=number,totalAmountExcludingTax,customerNumber", "salesQuoteLines", "Open sales quotes"),
         // blanket sales orders are not in the v2.0 API: the salesDocuments web service lists them with their ex-GST amount
-        odata("salesDocuments", "documentType eq 'Blanket Order'", "documentType,number,amount,sellToCustomerNumber", "Open blanket orders")
+        // (asked with the branch first; if that column is not there, without it)
+        odata("salesDocuments", "documentType eq 'Blanket Order'", "documentType,number,amount,sellToCustomerNumber,locationCode", "Open blanket orders")
+            .catch(() => odata("salesDocuments", "documentType eq 'Blanket Order'", "documentType,number,amount,sellToCustomerNumber", "Open blanket orders"))
             .catch(e => { warn("  [Open blanket orders] not readable: " + String(e.message || e).slice(0, 140)); return null; }),
     ]);
     let linked = 0;
@@ -457,12 +475,18 @@ async function activityTopUp(st, env) {
     for (const o of openSo) openNow.set("S1|" + o.number, o);
     for (const o of openPo) openNow.set("P1|" + o.number, o);
     for (const o of openSq) openNow.set("S0|" + o.number, o);
-    for (const o of (openSb || [])) if (!o.documentType || o.documentType === "Blanket Order") openNow.set("S4|" + o.number, { totalAmountExcludingTax: o.amount, customerNumber: o.sellToCustomerNumber });
+    for (const o of (openSb || [])) if (!o.documentType || o.documentType === "Blanket Order") openNow.set("S4|" + o.number, { totalAmountExcludingTax: o.amount, customerNumber: o.sellToCustomerNumber, locationCode: o.locationCode });
+    let brSet = 0, brNone = 0;
     for (const k of Object.keys(st.docs)) {
         const d = st.docs[k], o = openNow.get(k);
-        if (o) { d.a = Math.round(num(o.totalAmountExcludingTax) * 100) / 100; d.o = 1; if (!d.cu) d.cu = String(o.customerNumber || o.vendorNumber || ""); }
+        if (o) {
+            d.a = Math.round(num(o.totalAmountExcludingTax) * 100) / 100; d.o = 1; if (!d.cu) d.cu = String(o.customerNumber || o.vendorNumber || "");
+            const b = branchOf(o);
+            if (b) { if (d.br !== b) { d.br = b; brSet++; } } else if (!d.br) brNone++;
+        }
         else if (d.o && !(k.startsWith("S4|") && !openSb)) delete d.o;      // (blanket list not readable this run: leave them as they were)
     }
+    log("Branches: " + brSet + " open documents given their branch from Wiise · " + brNone + " open documents still without one (no lines yet, or lines with no location)");
     log("Headers: " + linked + " goods/invoice documents tied to their order · open now: " + openSo.length + " sales orders, " + openPo.length + " purchase orders, " + openSq.length + " quotes, " + (openSb ? openSb.length : "?") + " blanket orders");
 
     // =====================================================
