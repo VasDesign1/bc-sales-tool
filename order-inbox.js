@@ -28,6 +28,8 @@
      PATCH  ODataV4   salesDocuments(id)   ship-to (code or custom address)
      PATCH  ODataV4   salesDocuments(id)   locationCode (branch dimension
                                            10KP follows by itself)
+     PATCH  ODataV4   salesDocuments(id)   assignedUserId = the signed-in
+                                           person's Wiise user
      POST   api/v2.0  salesOrders(id)/salesOrderLines
      POST   api/v2.0  documentAttachments  + PATCH .../attachmentContent
    Nothing is ever retried: a repeated POST would create a second order.
@@ -612,15 +614,39 @@
         return out;
     };
 
+    // Assigned User ID = the Wiise user of whoever is signed in (Faik, 2026-12-03; same rule as the
+    // forecast tool's purchase orders). Wiise's user list gives the exact ID for a sign-in email
+    // (coreyb@ is "COREY BELL"); if the list cannot be read, the name before the @ is tried.
+    let _who = null;
+    async function wiiseUser() {
+        if (_who) return _who;
+        if (demo()) return (_who = { id: "DEMO USER", src: "demo" });
+        let mail = "";
+        try { mail = String((bcMsalInstance.getAllAccounts()[0] || {}).username || "").toLowerCase(); } catch (e) {}
+        if (!mail) return { id: "", src: "none" };
+        const short = mail.split("@")[0].toUpperCase();
+        try {
+            const r = await fetch(BC_API_BASE + "/api/microsoft/automation/v2.0/companies(" + (await bcGetCompanyId()) + ")/users?$top=500", { headers: await hdr() });
+            if (r.ok) {
+                const mine = ((await r.json()).value || []).filter(u => u.state === "Enabled" && String(u.contactEmail || "").toLowerCase() === mail);
+                const best = mine.find(u => String(u.userName).toUpperCase() === short) || mine[0];
+                if (best && best.userName) return (_who = { id: String(best.userName).toUpperCase(), src: "wiise" });
+            }
+        } catch (e) { console.warn("[Order Inbox] Wiise user list not readable:", e.message || e); }
+        return (_who = { id: short, src: "email" });
+    }
+
     async function wiiseCreateSO(d, say) {
         const f = d.form, ref = S.ref;
         const files = d.mail.atts.filter((a, i) => f.attach[i]).map(a => ({ name: a.name, bytes: a.bytes }));
         if (f.attachEmail && !d.mail.loose) files.push({ name: d.file.name, bytes: d.file.bytes });
         if (demo()) {      // localhost preview: pretend, so the screens can be tried
             await new Promise(r => setTimeout(r, 500));
-            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.item, q: Number(l.qty), unit: (ref.itemByNo[l.item] || {}).unit })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true };
+            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.item, q: Number(l.qty), unit: (ref.itemByNo[l.item] || {}).unit })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "" };
         }
         const base = await apiBase();
+        const who = await wiiseUser();
+        let assigned = who.id, assignNote = "";
         say("Creating the order…");
         let r = await fetch(base + "/salesOrders", { method: "POST", headers: await hdr(), body: JSON.stringify({ customerNumber: f.custNo, externalDocumentNumber: f.extDoc.trim(), orderDate: today(), requestedDeliveryDate: f.date }) });
         let t = await r.text();
@@ -646,8 +672,13 @@
             say(so.number + ": setting branch " + f.loc + "…");
             r = await patch({ locationCode: f.loc });
             if (!r.ok) throw new Error("Location Code " + f.loc + " could not be set: " + errText(r.status, await r.text()));
+            if (assigned) {      // never a reason to lose the order: if Wiise refuses the ID it is left blank and said so
+                r = await patch({ assignedUserId: assigned });
+                if (!r.ok) { assignNote = "Wiise did not accept " + assigned + " as Assigned User ID (" + errText(r.status, await r.text()) + "), so it was left blank."; assigned = ""; }
+            } else assignNote = "Your Wiise user could not be worked out, so Assigned User ID was left blank.";
             r = await fetch(sd, { headers: await hdr() });
             const now = r.ok ? await r.json() : {};
+            if (assigned && String(now.assignedUserId || "").toUpperCase() !== assigned) { assignNote = "Wiise did not keep " + assigned + " as Assigned User ID; set it on the order."; assigned = ""; }
             if (now.locationCode !== f.loc) throw new Error("Wiise did not keep Location Code " + f.loc + " (it shows " + (now.locationCode || "blank") + ").");
             if (f.shipMode === "code" && now.shipToCode !== f.shipCode) throw new Error("Wiise did not keep ship-to code " + f.shipCode + ".");
             if (String(now.requestedDeliveryDate || "").slice(0, 10) !== f.date) throw new Error("Wiise did not keep the Requested Delivery Date.");
@@ -679,7 +710,7 @@
                 done.push(x.name);
             } catch (e) { fileFailed.push({ name: x.name, why: e.message || String(e) }); }
         }
-        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed };
+        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote };
     }
 
     async function createOrder(d) {
@@ -800,7 +831,7 @@
         el.innerHTML = '<div class="table-scroll" style="margin-top:14px;"><table class="ds-table oi-list"><thead><tr><th>Status</th><th>Email</th><th>From</th><th>Customer</th><th class="num">Lines</th><th>Result</th><th></th></tr></thead><tbody>'
             + S.drafts.map(d => {
                 const s = STATUS[d.status], f = d.form, c = f && S.ref && S.ref.custByNo[f.custNo];
-                const res = d.status === "created" ? "<strong>" + esc(d.result.number) + "</strong>" + (d.result.demo ? "" : wiiseDocLinkHtml("order", d.result.number)) + " · " + esc(f.extDoc)
+                const res = d.status === "created" ? "<strong>" + esc(d.result.number) + "</strong>" + (d.result.demo ? "" : wiiseDocLinkHtml("Sales Order", d.result.number)) + " · " + esc(f.extDoc)
                     : d.status === "error" ? esc(d.error) : d.status === "ready" ? "Waiting for your check" : esc(d.step || "");
                 return '<tr data-act="open" data-id="' + d.id + '" class="' + (S.open === d.id ? "on" : "") + '"><td><span class="oi-chip ' + s[1] + '">' + s[0] + "</span></td><td>" + esc((d.mail && d.mail.subject) || d.file.name) + "</td><td>"
                     + esc(d.mail ? (d.mail.fromName || d.mail.from) : "") + "</td><td>" + (c ? esc(c.name) : (f ? '<span style="color:#c62828;">not matched</span>' : "")) + '</td><td class="num">' + (f ? f.lines.length : "") + "</td><td>" + res
@@ -887,9 +918,11 @@
 
         if (d.status === "created") {
             const r = d.result;
-            h += '<div class="oi-box oi-ok"><strong>' + esc(r.number) + "</strong>" + (r.demo ? " (demo only, nothing sent to Wiise)" : wiiseDocLinkHtml("order", r.number).replace("font-size:11px; opacity:0.7;", "font-size:15px; font-weight:700;")) + " created · " + r.lines.length + (r.lines.length === 1 ? " line" : " lines") + " · External Document No. " + esc(f.extDoc)
+            h += '<div class="oi-box oi-ok"><strong>' + esc(r.number) + "</strong>" + (r.demo ? " (demo only, nothing sent to Wiise)" : wiiseDocLinkHtml("Sales Order", r.number).replace("font-size:11px; opacity:0.7;", "font-size:15px; font-weight:700;")) + " created · " + r.lines.length + (r.lines.length === 1 ? " line" : " lines") + " · External Document No. " + esc(f.extDoc)
                 + "<br>" + r.lines.map(l => esc(l.item) + " × " + esc(l.q) + (l.unit ? " " + esc(l.unit) : "")).join(" · ")
+                + (r.assigned ? "<br>Assigned User ID: <strong>" + esc(r.assigned) + "</strong>" : "")
                 + (r.files.length ? "<br>Attached: " + r.files.map(esc).join(", ") : "")
+                + (r.assignNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.assignNote) + "</div>" : "")
                 + (r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(x => esc(x.item) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + (r.fileFailed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Not attached:</strong> ' + r.fileFailed.map(x => esc(x.name) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + '<div style="margin-top:6px;">The order is Open in Wiise, not released. Check the units and prices there.</div></div>';
@@ -1018,14 +1051,16 @@
             + '<div class="oi-btns">' + (aiKey() ? '<button class="btn btn-ghost" data-dlg="forget">Forget the saved key</button>' : "") + '<button class="btn btn-ghost" data-dlg="close">Cancel</button><button class="btn btn-primary" data-dlg="savekey">Save</button></div>');
         setTimeout(() => { const i = $("oiKeyIn"); if (i) i.focus(); }, 50);
     }
-    function confirmCreate(d) {
+    async function confirmCreate(d) {
         if (problems(d).length) return;
+        const who = await wiiseUser();
         const f = d.form, c = S.ref.custByNo[f.custNo], st = (d.shipTos || []).find(x => x.code === f.shipCode);
         const ship = f.shipMode === "default" ? "Customer's own address" : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship);
         const nAtt = f.attach.filter(Boolean).length + (f.attachEmail ? 1 : 0), unsure = f.lines.filter(l => /^(medium|low)$/.test(l.conf)).length;
         dlg("<h3>Create this sales order in Wiise?</h3>"
             + "<div><strong>" + esc(c.no + " · " + c.name) + "</strong><br>External Document No. <strong>" + esc(f.extDoc) + "</strong> · Location <strong>" + esc(f.loc) + "</strong> · Requested delivery <strong>" + esc(dmy(f.date)) + "</strong><br>Deliver to: " + esc(ship)
-            + "<br>" + f.lines.length + (f.lines.length === 1 ? " line" : " lines") + " · " + nAtt + (nAtt === 1 ? " attachment" : " attachments") + "</div>"
+            + "<br>" + f.lines.length + (f.lines.length === 1 ? " line" : " lines") + " · " + nAtt + (nAtt === 1 ? " attachment" : " attachments")
+            + "<br>Assigned User ID <strong>" + (who.id ? esc(who.id) + "</strong> (you)" : "blank</strong> (your Wiise user was not found)") + "</div>"
             + (unsure ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #ffd54f;color:#6d4c00;margin-top:10px;">' + unsure + (unsure === 1 ? " line is" : " lines are") + " an AI match marked LIKELY or GUESS. Make sure you have checked " + (unsure === 1 ? "it" : "them") + ".</div>" : "")
             + '<div style="margin-top:10px;">The order is created <strong>Open</strong> under your Wiise login. It is not released and nothing is sent to the customer.</div>'
             + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="create">Yes, create it</button></div>');
