@@ -303,6 +303,13 @@
 
     const normCode = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const words = s => String(s || "").toLowerCase().replace(/(\d)\s*(mm|m|kw|l)\b/g, "$1 $2").match(/[a-z]+|\d+(?:\.\d+)?/g) || [];
+    // Item wording. Customers and Wiise say the same thing in different forms ("Starter Collars" is
+    // "Starting Collar" or "S/Collar" in Wiise, "450 x 450" is "450.450", "Egg Grates" is "Eggcrate"),
+    // so both sides are brought to one form before the shortlist is scored (Faik, 2026-12-04).
+    const ITEM_ABBR = [[/\bs\s*\/\s*collars?\b/g, "starting collar"], [/\bs\s*\/\s*c\b/g, "starting collar"], [/\br\s*\/\s*a\b/g, "return air"], [/\bs\s*\/\s*a\b/g, "supply air"], [/\begg\s*(?:crate|grate)s?\b/g, "eggcrate"], [/\bw\s*\/\s*/g, "with "]];
+    const ITEM_STEM = { starter: "start", starting: "start", starters: "start" };
+    const itemStem = w => { if (ITEM_STEM[w]) return ITEM_STEM[w]; if (/^[a-z]+$/.test(w) && w.length > 3) { if (/(xes|ches|shes|sses)$/.test(w)) return w.slice(0, -2); if (/[^s]s$/.test(w)) return w.slice(0, -1); } return w; };
+    const itemWords = s => { let t = String(s || "").toLowerCase(); ITEM_ABBR.forEach(a => { t = t.replace(a[0], a[1]); }); return words(t.replace(/(\d{2,})\.(?=\d{2,})/g, "$1 ")).map(itemStem); };
     const NAME_NOISE = new Set(["pty", "ltd", "limited", "p", "l", "the", "and", "co", "company", "group", "australia", "aust", "vic", "t", "a", "as", "trading", "services", "service"]);
     const nameTokens = s => words(s).filter(w => !NAME_NOISE.has(w));
     const FREE_MAIL = /^(gmail|outlook|hotmail|live|yahoo|icloud|bigpond|optusnet|me|msn|tpg|iinet|internode|westnet|ozemail|aol)\./i;
@@ -313,7 +320,7 @@
         items.forEach((it, i) => {
             ref.itemByNo[it.no] = it;
             const n = normCode(it.no); (ref.itemByNorm[n] = ref.itemByNorm[n] || []).push(it);
-            const t = new Set(words(it.no + " " + it.name)); t.add(n.toLowerCase());
+            const t = new Set(itemWords(it.no + " " + it.name)); t.add(n.toLowerCase());
             ref.tokens[i] = t; t.forEach(w => { ref.df[w] = (ref.df[w] || 0) + 1; });
         });
         return ref;
@@ -360,8 +367,9 @@
         // an item number written inside the description
         const inText = [];
         String(line.code + " " + line.description).split(/[\s,;()]+/).forEach(tok => { const n = normCode(tok); if (n.length >= 4 && ref.itemByNorm[n] && ref.itemByNorm[n].length === 1 && !inText.includes(ref.itemByNorm[n][0])) inText.push(ref.itemByNorm[n][0]); });
-        if (inText.length === 1 && !code) return { exact: inText[0], how: "text" };
-        const want = new Set(words(line.code + " " + line.description)); if (code) want.add(code.toLowerCase());
+        // A code inside the wording is not proof: "Cushion box 450 x 450 (CDTBARAL)" is a box to suit that diffuser,
+        // not the diffuser. It goes first on the shortlist and the AI decides.
+        const want = new Set(itemWords(line.code + " " + line.description)); if (code) want.add(code.toLowerCase());
         const scored = [];
         ref.items.forEach((it, i) => {
             if (it.blocked) return;
@@ -462,6 +470,8 @@
         "Customer: choose the candidate that is the business that placed the order, or return an empty customer_number with confidence \"none\" when no candidate is that business. A candidate's \"signal\" says why it was shortlisted (same ABN, sender's email on the customer card, same email domain); the same ABN or the sender's own email on the card is strong evidence, a shared domain is good evidence, a similar name alone needs to be clearly the same business.",
         "",
         "Lines: for each order line you are given what the customer wrote and a shortlist of Wiise items (number, description, base unit). Choose the item that is the same product: same type, same size and dimensions, same rating or colour where stated. Customers often write sizes and descriptions in their own words, or their own part numbers. Return an empty item_number with confidence \"none\" when the shortlist does not contain the product; a made-to-order sheet-metal fabrication normally has no stock item. Only ever return an item number that appears in that line's shortlist.",
+        "",
+        "Trade wording: a \"starter collar\" is a \"starting collar\" (Wiise also writes S/Collar or S/C); a plain one has no damper, so do not choose a collar with a damper unless the customer asks for a damper. \"Soft duct\" is flexible duct. \"Egg grate\" is an eggcrate grille. Sizes written 450 x 450 appear in Wiise as 450.450. When the customer's wording mentions another product's code (for example \"cushion box to suit CDTBARAL\"), that code says what the ordered product must fit; it is not the ordered product. When a colour or finish is stated and no shortlist item has it, say so in the reason and use \"low\" or \"none\".",
         "",
         "confidence: \"high\" = clearly the same record; \"medium\" = very likely but a detail is unstated or slightly different; \"low\" = best available guess. reason: one short phrase a checker can verify at a glance (for example \"same code\", \"150 mm x 6 m R1.0 flex, size and rating match\", \"size not stated, smallest size chosen\").",
     ].join("\n");
