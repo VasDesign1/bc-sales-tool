@@ -1055,7 +1055,7 @@
                 + '<div style="margin-top:10px;">' + (ROBOT.mode === "send" ? "The robot opens the order in Wiise and presses <strong>Email " + (doc === "confirm" ? "Confirmation" : d[2]) + "</strong>, then <strong>Send email</strong>, to the address set in the robot's settings on this PC."
                     : "<strong>Practice mode:</strong> the robot opens the order in Wiise, fills the email in, takes a picture of it and then discards it. <strong>Nothing is sent.</strong>")
                 + (ROBOT.signedIn ? "" : '<br><strong style="color:#c62828;">The robot\'s browser is not signed in to Wiise yet.</strong> Sign in once in the robot\'s own browser window first.') + " It takes up to a minute.</div></div>"
-                + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="docsend">' + (ROBOT.mode === "send" ? "Yes, send it" : "Yes, practice run") + "</button></div>");
+                + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button>' + (ROBOT.signedIn ? "" : '<button class="btn btn-ghost" data-dlg="wiiseopen">Open Wiise sign-in</button>') + '<button class="btn btn-primary" data-dlg="docsend">' + (ROBOT.mode === "send" ? "Yes, send it" : "Yes, practice run") + "</button></div>");
         });
     }
     async function sendDoc(so, doc) {
@@ -1426,6 +1426,7 @@
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
         else if (a === "createmany") createMany();
+        else if (a === "wiiseopen") { fetch(ROBOT_URL + "/open", { method: "POST" }).catch(() => {}); toast("The robot's Chrome window is opening on the Wiise sign-in. Sign in there, then click the button again."); S.docAsk = null; closeDlg(); }
         else if (a === "docsend") { const q = S.docAsk; S.docAsk = null; if (q) sendDoc(q.so, q.doc); }
         else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; CLOUD.others = []; if (CLOUD.state === "on") cloudSync(false, true); } closeDlg(); renderHist(); }
     }
