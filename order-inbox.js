@@ -917,15 +917,17 @@
     //     on this PC. Export to Excel is the backup. The original email and
     //     attachments are on the order itself in Wiise.
     // =====================================================================
-    // ---- History kept with the person's Microsoft account, not the browser (Faik, 2026-12-03) ----
-    // One small file, order-inbox-history.json, in the signed-in person's own OneDrive app folder
-    // (OneDrive > Apps > this tool). Permission Files.ReadWrite.AppFolder: the tool can write to that
-    // one folder and nowhere else. It needs a one-time Microsoft approval, asked for by a button.
-    // This browser's copy stays as the working copy and the two are merged, so nothing is lost if
-    // OneDrive cannot be reached. "Clear history" stamps a time, so another PC cannot bring rows back.
-    const CLOUD_SCOPES = ["https://graph.microsoft.com/Files.ReadWrite.AppFolder"];
-    const CLOUD_URL = "https://graph.microsoft.com/v1.0/me/drive/special/approot:/order-inbox-history.json:/content";
-    const CLOUD = { state: "off", why: "", timer: null, running: false, again: false };
+    // ---- History kept in the tool's own SharePoint folder, not the browser (Faik, 2026-12-03) ----
+    // "I want to see all the history, even what other users created, and who created or read it."
+    // One file per person: <sales-tool folder>/order-inbox-history/<sign-in email>.json. Each person
+    // writes only their own file, so two people can never overwrite each other. The owner's History
+    // also reads everybody else's file. Needs the Microsoft permission Files.ReadWrite.All once
+    // (asked for by a button). This browser's copy stays as the working copy and the two are merged,
+    // so nothing is lost if SharePoint cannot be reached. "Clear history" stamps a time, so another
+    // PC cannot bring the rows back.
+    const CLOUD_SCOPES = ["https://graph.microsoft.com/Files.ReadWrite.All"];
+    const CLOUD_DIR = SP_CONFIG.folder + "/order-inbox-history";
+    const CLOUD = { state: "off", why: "", timer: null, running: false, again: false, others: [], people: 0 };
     const clearedAt = () => { try { return localStorage.getItem(CLEAR_STORE) || ""; } catch (e) { return ""; } };
     const histKey = r => r.hid || (r.ts + "|" + (r.so || ""));
     const histRank = r => (histState(r) === "created" ? 1e6 : 0) + (r.reads || 0) * 10 + (r.created ? 1 : 0);
@@ -941,23 +943,52 @@
         catch (e) { if (!ask) { const x = new Error("approval needed"); x.need = true; throw x; } }
         return (await bcMsalInstance.acquireTokenPopup({ scopes: CLOUD_SCOPES, account: acc })).accessToken;
     }
-    async function cloudSync(ask) {
+    const cloudFile = (drive, name) => "https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CLOUD_DIR + "/" + name) + ":/content";
+    async function cloudPut(drive, H, name, obj) {
+        const send = () => fetch(cloudFile(drive, name), { method: "PUT", headers: Object.assign({ "Content-Type": "application/json" }, H), body: JSON.stringify(obj) });
+        let w = await send();
+        if (w.status === 404 || w.status === 409) {       // first use: make the folder, then try once more
+            const parts = CLOUD_DIR.split("/"), leaf = parts.pop();
+            await fetch("https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(parts.join("/")) + ":/children", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, H), body: JSON.stringify({ name: leaf, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }) });
+            w = await send();
+        }
+        if (!w.ok) throw new Error("SharePoint did not save the history (" + w.status + ")");
+    }
+    async function cloudGet(drive, H, name) {
+        const r = await fetch(cloudFile(drive, name), { headers: H, cache: "no-store" });
+        if (r.status === 404) return { clearedAt: "", rows: [] };
+        if (!r.ok) throw new Error("SharePoint answered " + r.status);
+        try { const j = await r.json(); if (j && Array.isArray(j.rows)) return j; } catch (e) {}
+        return { clearedAt: "", rows: [] };
+    }
+    async function cloudSync(ask, clearAll) {
         if (demo() || !signedIn()) return;
         if (CLOUD.running) { CLOUD.again = true; return; }
         CLOUD.running = true;
         try {
-            const tok = await cloudToken(ask), H = { Authorization: "Bearer " + tok };
-            let remote = { clearedAt: "", rows: [] };
-            const r = await fetch(CLOUD_URL, { headers: H, cache: "no-store" });
-            if (r.ok) { try { const j = await r.json(); if (j && Array.isArray(j.rows)) remote = j; } catch (e) {} }
-            else if (r.status !== 404) throw new Error("OneDrive answered " + r.status);
+            const tok = await cloudToken(ask), H = { Authorization: "Bearer " + tok }, drive = await spDriveId(tok);
+            const me = currentSignInName(), mine = me + ".json";
+            const remote = await cloudGet(drive, H, mine);
             const cut = clearedAt() > (remote.clearedAt || "") ? clearedAt() : (remote.clearedAt || "");
             const merged = histMerge(histLoad(), remote.rows, cut);
+            merged.forEach(r => { if (!r.by) r.by = me; });
             try { localStorage.setItem(HIST_STORE, JSON.stringify(merged)); if (cut) localStorage.setItem(CLEAR_STORE, cut); } catch (e) {}
-            const body = JSON.stringify({ clearedAt: cut, rows: merged });
-            if (body !== JSON.stringify({ clearedAt: remote.clearedAt || "", rows: remote.rows })) {
-                const w = await fetch(CLOUD_URL, { method: "PUT", headers: Object.assign({ "Content-Type": "application/json" }, H), body: body });
-                if (!w.ok) throw new Error("OneDrive did not save the history (" + w.status + ")");
+            const next = { user: me, clearedAt: cut, rows: merged };
+            if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows })) await cloudPut(drive, H, mine, next);
+            // The owner also sees what everybody else read and created.
+            if (histOwner()) {
+                const others = []; let people = 0;
+                const ls = await fetch("https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CLOUD_DIR) + ":/children?$select=name,file&$top=200", { headers: H, cache: "no-store" });
+                const files = ls.ok ? ((await ls.json()).value || []).filter(f => f.file && /\.json$/i.test(f.name) && f.name.toLowerCase() !== mine.toLowerCase()) : [];
+                for (const f of files) {
+                    const who = f.name.replace(/\.json$/i, "");
+                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [] }); continue; }
+                    const j = await cloudGet(drive, H, f.name);
+                    const rows = j.rows.filter(r => r && r.ts && !(j.clearedAt && r.ts <= j.clearedAt));
+                    if (rows.length) people++;
+                    rows.forEach(r => { r.by = r.by || who; r.other = true; others.push(r); });
+                }
+                CLOUD.others = others; CLOUD.people = people;
             }
             CLOUD.state = "on"; CLOUD.why = "";
         } catch (e) {
@@ -967,12 +998,14 @@
         renderHist();
         if (CLOUD.again) { CLOUD.again = false; cloudSync(false); }
     }
+    // What the History shows: your own rows, plus everybody else's for the owner.
+    const histAll = () => (CLOUD.others.length ? histLoad().concat(CLOUD.others).sort((x, y) => String(y.ts).localeCompare(String(x.ts))) : histLoad());
     const cloudSoon = () => { if (CLOUD.state !== "on") return; clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(() => cloudSync(false), 1200); };
     function cloudNoteHtml() {
         if (demo()) return "Demo: the history is kept in this browser only.";
-        if (CLOUD.state === "on") return '<strong style="color:#2e7d32;">Saved to your Microsoft account.</strong> You see the same history from any PC or browser you sign in from (the file is in your OneDrive, under Apps).';
-        if (CLOUD.state === "need") return '<strong style="color:#c62828;">The history is only in this browser so far.</strong> <button class="oi-btn" data-act="cloudon">Keep it in my Microsoft account</button> One-time Microsoft approval; after that it follows you to any PC.';
-        if (CLOUD.state === "error") return '<strong style="color:#c62828;">The history could not be saved to your Microsoft account just now</strong> (' + esc(CLOUD.why) + '). It is safe in this browser. <button class="oi-btn" data-act="cloudon">Try again</button>';
+        if (CLOUD.state === "on") return '<strong style="color:#2e7d32;">Saved in the tool\'s SharePoint folder.</strong> You see the same history from any PC or browser you sign in from.' + (histOwner() ? " You also see every other person's reads and orders here" + (CLOUD.people ? " (" + CLOUD.people + (CLOUD.people === 1 ? " other person so far)." : " other people so far).") : " (nobody else has used the tab yet).") : "");
+        if (CLOUD.state === "need") return '<strong style="color:#c62828;">The history is only in this browser so far.</strong> <button class="oi-btn" data-act="cloudon">Keep it in the tool</button> One-time Microsoft approval; after that it follows you to any PC.';
+        if (CLOUD.state === "error") return '<strong style="color:#c62828;">The history could not be saved to SharePoint just now</strong> (' + esc(CLOUD.why) + '). It is safe in this browser. <button class="oi-btn" data-act="cloudon">Try again</button>';
         return "Checking your saved history…";
     }
 
@@ -1016,18 +1049,18 @@
     const money = usd => (usd ? "US$" + usd.toFixed(usd < 0.1 ? 3 : 2) : "–");
     const HIST_CHIP = { created: ["READ + CREATED", "oi-c-ok"], read: ["READ, NOT CREATED", "oi-c-warn"], failed: ["READ FAILED", "oi-c-bad"] };
     function histRows() {
-        const t = (S.histQ || "").trim().toLowerCase(), all = histLoad();
-        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned, HIST_CHIP[histState(r)][0]].concat((r.lines || []).map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
+        const t = (S.histQ || "").trim().toLowerCase(), all = histAll();
+        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned, r.by, HIST_CHIP[histState(r)][0]].concat((r.lines || []).map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
     }
     function renderHistBody() {
         const el = $("oiHistBody"); if (!el) return;
         const rows = histRows();
         el.innerHTML = rows.length ? rows.map(r => {
             const key = r.hid || r.ts, open = S.histOpen === key, stt = histState(r), chip = HIST_CHIP[stt], lines = r.lines || [];
-            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + '</td><td><span class="oi-chip ' + chip[1] + '">' + chip[0] + "</span></td><td>"
+            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + '</td><td><span class="oi-chip ' + chip[1] + '">' + chip[0] + "</span></td><td>" + esc(String(r.by || "").split("@")[0]) + "</td><td>"
                 + (r.so ? "<strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) : "–") + "</td><td>" + esc(r.ext || "") + "</td><td>" + esc(r.cust || "") + "</td><td>" + esc(r.subject || "")
                 + '</td><td class="num">' + lines.length + "</td><td>" + esc(r.date ? dmy(r.date) : "") + '</td><td class="num">' + money(r.usd) + ((r.reads || 1) > 1 ? ' <span class="oi-note">(' + r.reads + " reads)</span>" : "") + "</td></tr>"
-                + (open ? '<tr class="oi-histd"><td colspan="9"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
+                + (open ? '<tr class="oi-histd"><td colspan="10"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
                     + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
                     + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
                     + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
@@ -1036,18 +1069,18 @@
                     + (lines.length ? '<table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + lines.map(l => "<tr><td><strong>" + esc(l.item || "(not matched)") + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>" : "")
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="9" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
+        }).join("") : '<tr><td colspan="10" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
     }
     // Clearing the history is the owner's alone, even once other people have the tab.
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
     function renderHist() {
         const el = $("oiHist"); if (!el) return;
-        const all = histLoad(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
+        const all = histAll(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
         if (!$("oiHistBody")) {
             el.innerHTML = '<div class="panel"><div class="panel-header"><h2>History</h2><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
                 + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
                 + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
-                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>User</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
                 + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a row for the details; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
             $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
         }
@@ -1057,16 +1090,16 @@
     }
     function histExport() {
         const rows = [];
-        histRows().forEach(r => ((r.lines || []).length ? r.lines : [{}]).forEach(l => rows.push({ "Read": when(r.ts), "Status": HIST_CHIP[histState(r)][0], "Order created": r.created ? when(r.created) : "", "Sales order": r.so || "", "External Doc. No.": r.ext || "", "PO number read": r.po || "", "Customer No.": r.custNo || "", "Customer": r.cust || "", "Location": r.loc || "", "Requested delivery": r.date ? dmy(r.date) : "",
+        histRows().forEach(r => ((r.lines || []).length ? r.lines : [{}]).forEach(l => rows.push({ "Read": when(r.ts), "Status": HIST_CHIP[histState(r)][0], "User": r.by || "", "Order created": r.created ? when(r.created) : "", "Sales order": r.so || "", "External Doc. No.": r.ext || "", "PO number read": r.po || "", "Customer No.": r.custNo || "", "Customer": r.cust || "", "Location": r.loc || "", "Requested delivery": r.date ? dmy(r.date) : "",
             "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
         if (!rows.length) { toast("There is nothing in the history to export."); return; }
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
     }
     function confirmClearHist() {
         if (!histOwner()) return;
-        const n = histLoad().length;
+        const n = histAll().length;
         if (!n) { toast("The history is already empty."); return; }
-        dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History" + (CLOUD.state === "on" ? ", here and in your Microsoft account" : " in this browser") + ". It cannot be undone. Export to Excel first if you want a copy."
+        dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History" + (CLOUD.state === "on" ? (CLOUD.others.length ? ", yours and every other person's, here and in the tool's SharePoint folder" : ", here and in the tool's SharePoint folder") : " in this browser") + ". It cannot be undone. Export to Excel first if you want a copy."
             + '<br><br>The sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="histclear">Yes, clear it</button></div>');
     }
 
@@ -1321,7 +1354,7 @@
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
         else if (a === "createmany") createMany();
-        else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; if (CLOUD.state === "on") cloudSync(false); } closeDlg(); renderHist(); }
+        else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; CLOUD.others = []; if (CLOUD.state === "on") cloudSync(false, true); } closeDlg(); renderHist(); }
     }
 
     // =====================================================================
