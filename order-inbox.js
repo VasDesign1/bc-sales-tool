@@ -836,6 +836,8 @@
 #oiRoot .oi-c-ok { background: #2e7d32; color: #fff; } #oiRoot .oi-c-warn { background: #ef6c00; color: #fff; } #oiRoot .oi-c-bad { background: #c62828; color: #fff; }
 #oiRoot .oi-bulk { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; font-size: 12.5px; } #oiRoot .oi-bulk span { margin-right: auto; opacity: .8; }
 #oiRoot .oi-list input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+#oiRoot .oi-docs { white-space: nowrap; } #oiRoot .oi-doc { display: inline-block; font: inherit; font-size: 11.5px; padding: 2px 8px; margin: 1px 4px 1px 0; border-radius: 10px; border: 1px solid rgba(120,130,150,.6); background: transparent; color: inherit; cursor: pointer; }
+#oiRoot span.oi-doc { cursor: default; } #oiRoot .oi-d-sent { background: #2e7d32; border-color: #2e7d32; color: #fff; } #oiRoot .oi-d-fail { background: #c62828; border-color: #c62828; color: #fff; } #oiRoot .oi-d-prac { border-style: dashed; } #oiRoot .oi-d-busy { opacity: .55; cursor: wait; }
 #oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
 #oiRoot .oi-x { border: 0; background: none; cursor: pointer; font-size: 16px; color: #c62828; padding: 2px 6px; }
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
@@ -930,7 +932,7 @@
     const CLOUD = { state: "off", why: "", timer: null, running: false, again: false, others: [], people: 0 };
     const clearedAt = () => { try { return localStorage.getItem(CLEAR_STORE) || ""; } catch (e) { return ""; } };
     const histKey = r => r.hid || (r.ts + "|" + (r.so || ""));
-    const histRank = r => (histState(r) === "created" ? 1e6 : 0) + (r.reads || 0) * 10 + (r.created ? 1 : 0);
+    const histRank = r => (histState(r) === "created" ? 1e6 : 0) + (r.reads || 0) * 10 + (r.created ? 1 : 0) + Object.keys(r.docs || {}).length * 0.1;
     function histMerge(a, b, cleared) {
         const m = new Map();
         (a || []).concat(b || []).forEach(r => { if (!r || !r.ts || (cleared && r.ts <= cleared)) return; const k = histKey(r), o = m.get(k); if (!o || histRank(r) > histRank(o)) m.set(k, r); });
@@ -1009,6 +1011,72 @@
         return "Checking your saved history…";
     }
 
+    // ---- Emailing the order's documents: the robot on this PC (Faik, 2026-12-03) ----
+    // Wiise gives outside tools no way to press Print/Send > Email Confirmation / Email Work Order /
+    // Email Pick Instructions, and no PDF of the last two. So a small helper on the PC
+    // (C:\Users\<you>\order-inbox-robot, started with start-robot.bat) does those clicks in Wiise.
+    // This page only tells it WHICH order and WHICH document; the address each one goes to is in the
+    // robot's own config file on the PC. In "practice" mode the robot fills the email in and then
+    // discards it. Each document's state is kept on the order's History row.
+    const ROBOT_URL = "http://127.0.0.1:8791";
+    const DOC_LIST = [["confirm", "Confirmation", "Order Confirmation"], ["pick", "Pick", "Pick Instructions"], ["work", "Work order", "Work Order"]];
+    const ROBOT = { state: "unknown", mode: "", signedIn: false, busy: null };
+    async function robotCheck() {
+        if (demo()) { ROBOT.state = "on"; ROBOT.mode = "practice"; ROBOT.signedIn = true; return; }
+        try {
+            const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 2500);
+            const r = await fetch(ROBOT_URL + "/status", { signal: ctl.signal, cache: "no-store" }); clearTimeout(t);
+            const j = await r.json();
+            ROBOT.state = "on"; ROBOT.mode = j.mode || ""; ROBOT.signedIn = !!j.signedIn;
+        } catch (e) { ROBOT.state = "off"; }
+    }
+    const docState = (r, k) => (r.docs && r.docs[k]) || null;
+    function docButtons(r) {
+        if (histState(r) !== "created" || !r.so) return "";
+        return DOC_LIST.map(d => {
+            const x = docState(r, d[0]), st = x ? x.state : "", busy = ROBOT.busy === r.so + "|" + d[0];
+            const cls = busy ? "oi-d-busy" : st === "sent" ? "oi-d-sent" : st === "failed" ? "oi-d-fail" : st === "practice" ? "oi-d-prac" : "";
+            const tip = busy ? "The robot is working on it…" : st === "sent" ? "Sent " + when(x.at) + " to " + (x.to || "") + (x.by ? " by " + x.by : "") + ". Click to send again."
+                : st === "practice" ? "Practice run " + when(x.at) + ": filled in for " + (x.to || "") + " and discarded, nothing sent. Click to run again." : st === "failed" ? "Failed " + when(x.at) + ": " + (x.detail || "") + " Click to try again." : "Not sent yet. Click to email the " + d[2] + ".";
+            const mark = busy ? "…" : st === "sent" ? "✓" : st === "failed" ? "✕" : st === "practice" ? "○" : "+";
+            return (r.other ? '<span class="oi-doc ' + cls + '" title="' + escA(tip) + '">' : '<button class="oi-doc ' + cls + '" data-act="doc" data-so="' + escA(r.so) + '" data-doc="' + d[0] + '" title="' + escA(tip) + '"' + (busy ? " disabled" : "") + ">") + mark + " " + d[1] + (r.other ? "</span>" : "</button>");
+        }).join("");
+    }
+    function askSendDoc(so, doc) {
+        const d = DOC_LIST.find(x => x[0] === doc), rec = histLoad().find(r => r.so === so); if (!d || !rec || ROBOT.busy) return;
+        const x = docState(rec, doc);
+        S.docAsk = { so: so, doc: doc };
+        robotCheck().then(() => {
+            if (!S.docAsk || S.docAsk.so !== so || S.docAsk.doc !== doc) return;
+            if (ROBOT.state !== "on") { dlg("<h3>The robot is not running</h3><div>Emailing documents from Wiise is done by the Order Inbox robot on this PC. Start it with <strong>start-robot.bat</strong> in the <strong>order-inbox-robot</strong> folder, leave its window open, then click again.<br><br>The first time Chrome may ask to let this page reach a program on this PC; choose Allow.</div>"
+                + '<div class="oi-btns"><button class="btn btn-primary" data-dlg="close">OK</button></div>'); return; }
+            dlg("<h3>Email the " + d[2] + " for " + esc(so) + "?</h3><div><strong>" + esc(rec.cust || "") + "</strong> · " + esc(rec.ext || "")
+                + (x && x.state === "sent" ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">Already sent ' + esc(when(x.at)) + " to " + esc(x.to || "") + ". This sends it again.</div>" : "")
+                + '<div style="margin-top:10px;">' + (ROBOT.mode === "send" ? "The robot opens the order in Wiise and presses <strong>Email " + (doc === "confirm" ? "Confirmation" : d[2]) + "</strong>, then <strong>Send email</strong>, to the address set in the robot's settings on this PC."
+                    : "<strong>Practice mode:</strong> the robot opens the order in Wiise, fills the email in, takes a picture of it and then discards it. <strong>Nothing is sent.</strong>")
+                + (ROBOT.signedIn ? "" : '<br><strong style="color:#c62828;">The robot\'s browser is not signed in to Wiise yet.</strong> Sign in once in the robot\'s own browser window first.') + " It takes up to a minute.</div></div>"
+                + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="docsend">' + (ROBOT.mode === "send" ? "Yes, send it" : "Yes, practice run") + "</button></div>");
+        });
+    }
+    async function sendDoc(so, doc) {
+        closeDlg(); if (ROBOT.busy) return;
+        ROBOT.busy = so + "|" + doc; renderHist(); renderReview();
+        let out;
+        try {
+            if (demo()) { await new Promise(r => setTimeout(r, 400)); out = { state: "practice", to: "demo@example.com", detail: "Demo: no robot was called." }; }
+            else {
+                const r = await fetch(ROBOT_URL + "/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ so: so, doc: doc }) });
+                out = await r.json(); if (!r.ok) out = { state: "failed", detail: out.error || ("The robot answered " + r.status) };
+            }
+        } catch (e) { out = { state: "failed", detail: "The robot on this PC could not be reached. Is its window still open?" }; }
+        ROBOT.busy = null;
+        const all = histLoad(), rec = all.find(r => r.so === so);
+        if (rec) { rec.docs = rec.docs || {}; rec.docs[doc] = { state: out.state || "failed", at: new Date().toISOString(), to: out.to || "", detail: String(out.detail || "").slice(0, 300), by: histWho(), file: out.attachment || "" }; histSave(all); }
+        renderHist(); renderReview();
+        const nm = DOC_LIST.find(x => x[0] === doc)[2];
+        toast(out.state === "sent" ? nm + " for " + so + " sent to " + out.to + "." : out.state === "practice" ? "Practice run OK: the " + nm + " email for " + so + " was filled in for " + out.to + " and discarded. Nothing was sent." : nm + " for " + so + " was NOT sent: " + (out.detail || ""));
+    }
+
     const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(HIST_STORE) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
     const histSave = all => { try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); } cloudSoon(); };
     const histState = r => r.state || (r.so ? "created" : "read");
@@ -1059,8 +1127,8 @@
             const key = r.hid || r.ts, open = S.histOpen === key, stt = histState(r), chip = HIST_CHIP[stt], lines = r.lines || [];
             return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + '</td><td><span class="oi-chip ' + chip[1] + '">' + chip[0] + "</span></td><td>" + esc(String(r.by || "").split("@")[0]) + "</td><td>"
                 + (r.so ? "<strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) : "–") + "</td><td>" + esc(r.ext || "") + "</td><td>" + esc(r.cust || "") + "</td><td>" + esc(r.subject || "")
-                + '</td><td class="num">' + lines.length + "</td><td>" + esc(r.date ? dmy(r.date) : "") + '</td><td class="num">' + money(r.usd) + ((r.reads || 1) > 1 ? ' <span class="oi-note">(' + r.reads + " reads)</span>" : "") + "</td></tr>"
-                + (open ? '<tr class="oi-histd"><td colspan="10"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
+                + '</td><td class="num">' + lines.length + "</td><td>" + esc(r.date ? dmy(r.date) : "") + '</td><td class="oi-docs">' + docButtons(r) + '</td><td class="num">' + money(r.usd) + ((r.reads || 1) > 1 ? ' <span class="oi-note">(' + r.reads + " reads)</span>" : "") + "</td></tr>"
+                + (open ? '<tr class="oi-histd"><td colspan="11"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
                     + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
                     + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
                     + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
@@ -1068,8 +1136,9 @@
                     + (stt === "created" ? "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") : "") + (r.by ? " · <strong>By:</strong> " + esc(r.by) : "") + "</div>"
                     + (lines.length ? '<table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + lines.map(l => "<tr><td><strong>" + esc(l.item || "(not matched)") + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>" : "")
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
-                    + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="10" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
+                    + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "")
+                    + (stt === "created" ? '<div style="margin-top:6px;"><strong>Emailed documents:</strong> ' + DOC_LIST.map(d => { const x = docState(r, d[0]); return d[2] + ": " + (!x ? "not sent" : x.state === "sent" ? "sent " + esc(when(x.at)) + " to " + esc(x.to || "") + (x.by ? " by " + esc(x.by) : "") : x.state === "practice" ? "practice run " + esc(when(x.at)) + " (nothing sent)" : "FAILED " + esc(when(x.at)) + " (" + esc(x.detail || "") + ")"); }).join(" · ") + "</div>" : "") + "</td></tr>" : "");
+        }).join("") : '<tr><td colspan="11" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
     }
     // Clearing the history is the owner's alone, even once other people have the tab.
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
@@ -1080,7 +1149,7 @@
             el.innerHTML = '<div class="panel"><div class="panel-header"><h2>History</h2><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
                 + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
                 + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
-                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>User</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>User</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th>Email documents</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
                 + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a row for the details; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
             $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
         }
@@ -1088,10 +1157,11 @@
         const cn = $("oiHistCloud"), ch = cloudNoteHtml(); if (cn && cn.dataset.h !== ch) { cn.dataset.h = ch; cn.innerHTML = ch; }
         renderHistBody();
     }
+    const docWord = (r, k) => { const x = docState(r, k); return !x ? "" : x.state === "sent" ? "Sent " + when(x.at) + " to " + (x.to || "") : x.state === "practice" ? "Practice run " + when(x.at) : "Failed " + when(x.at); };
     function histExport() {
         const rows = [];
         histRows().forEach(r => ((r.lines || []).length ? r.lines : [{}]).forEach(l => rows.push({ "Read": when(r.ts), "Status": HIST_CHIP[histState(r)][0], "User": r.by || "", "Order created": r.created ? when(r.created) : "", "Sales order": r.so || "", "External Doc. No.": r.ext || "", "PO number read": r.po || "", "Customer No.": r.custNo || "", "Customer": r.cust || "", "Location": r.loc || "", "Requested delivery": r.date ? dmy(r.date) : "",
-            "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
+            "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Confirmation emailed": docWord(r, "confirm"), "Pick instructions emailed": docWord(r, "pick"), "Work order emailed": docWord(r, "work"), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
         if (!rows.length) { toast("There is nothing in the history to export."); return; }
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
     }
@@ -1193,6 +1263,7 @@
                 + (r.workNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.workNote) + "</div>" : "")
                 + (r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(x => esc(x.item) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + (r.fileFailed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Not attached:</strong> ' + r.fileFailed.map(x => esc(x.name) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
+                + ((histLoad().find(x => x.so === r.number)) ? '<div class="oi-docs" style="margin-top:8px;"><strong style="margin-right:6px;">Email from Wiise:</strong>' + docButtons(histLoad().find(x => x.so === r.number)) + "</div>" : "")
                 + '<div style="margin-top:6px;">The order is Open in Wiise, not released. Check the units and prices there.' + (d.usd ? " AI reading cost about " + money(d.usd) + "." : "") + "</div></div>";
         } else {
             const p = problems(d);
@@ -1304,6 +1375,7 @@
         else if (act === "sel") { e.stopPropagation(); const x = S.drafts.find(v => v.id === +b.dataset.id); if (x) x.sel = !!b.checked; renderList(); }
         else if (act === "selall") { const can = S.drafts.filter(v => v.status === "ready" && v.form), on = !can.every(v => v.sel); can.forEach(v => { v.sel = on; }); renderList(); }
         else if (act === "createmany") confirmCreateMany();
+        else if (act === "doc") { e.stopPropagation(); askSendDoc(b.dataset.so, b.dataset.doc); }
         else if (act === "histx") histExport();
         else if (act === "histclear") confirmClearHist();
         else if (act === "cloudon") { CLOUD.state = "off"; renderHist(); cloudSync(true); }
@@ -1344,7 +1416,7 @@
     function onDlgClick(e) {
         const b = e.target.closest("[data-dlg]"); if (!b) return;
         const a = b.dataset.dlg;
-        if (a === "close") { S.pending = null; closeDlg(); }
+        if (a === "close") { S.pending = null; S.docAsk = null; closeDlg(); }
         else if (a === "forget") { try { localStorage.removeItem(KEY_STORE); } catch (x) {} S.pending = null; closeDlg(); renderList(); }
         else if (a === "savekey") {
             const v = ($("oiKeyIn").value || "").trim();
@@ -1354,6 +1426,7 @@
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
         else if (a === "createmany") createMany();
+        else if (a === "docsend") { const q = S.docAsk; S.docAsk = null; if (q) sendDoc(q.so, q.doc); }
         else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; CLOUD.others = []; if (CLOUD.state === "on") cloudSync(false, true); } closeDlg(); renderHist(); }
     }
 
