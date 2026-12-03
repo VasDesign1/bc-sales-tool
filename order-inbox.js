@@ -735,10 +735,11 @@
         return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote, work: work, workNote: workNote };
     }
 
-    async function createOrder(d) {
+    async function createOrder(d, many) {
         if (d.busy || d.status !== "ready") return;
         d.busy = true; closeDlg();
-        showBusy("Creating the sales order in Wiise", "Starting…");
+        showBusy(many || "Creating the sales order in Wiise", "Starting…");
+        d.createError = "";
         try {
             d.result = await wiiseCreateSO(d, text => { if (typeof setBusyDetail === "function") setBusyDetail(text); });
             d.status = "created";
@@ -748,8 +749,45 @@
             d.createError = (e && e.message) || String(e);
         }
         d.busy = false;
+        if (many) return;
         hideBusy();
         renderList(); renderReview(); renderHist();
+    }
+
+    // Several at once (Faik, 2026-12-03): tick the emails in the list, one confirmation, then the
+    // orders are created one after another. A draft that still has something to fix is never sent;
+    // it is listed as skipped. One order failing does not stop the rest.
+    const ticked = () => S.drafts.filter(d => d.sel && d.status === "ready" && d.form);
+    const shipWords = (d) => { const f = d.form; return f.shipMode === "default" ? "customer's own address" : f.shipMode === "code" ? "ship-to " + f.shipCode : f.shipMode === "custom" ? "custom address" : "no address"; };
+    function confirmCreateMany() {
+        const all = ticked(); if (!all.length || S.batch) return;
+        const ok = all.filter(d => !problems(d).length), bad = all.filter(d => problems(d).length);
+        const unsure = ok.filter(d => d.form.lines.some(l => /^(medium|low)$/.test(l.conf))).length;
+        const row = d => { const f = d.form, c = S.ref.custByNo[f.custNo] || {}; return "<li><strong>" + esc(c.name || "no customer") + "</strong> · " + esc(f.extDoc) + " · " + esc(f.date ? dmy(f.date) : "no date") + " · " + f.lines.length + (f.lines.length === 1 ? " line" : " lines") + " · " + esc(shipWords(d)); };
+        dlg("<h3>" + (ok.length ? "Create " + ok.length + (ok.length === 1 ? " sales order" : " sales orders") + " in Wiise?" : "None of the ticked emails is ready") + "</h3>"
+            + (ok.length ? '<ul style="margin:6px 0 4px 18px;padding:0;line-height:1.6;">' + ok.map(d => row(d) + "</li>").join("") + "</ul>" : "")
+            + (bad.length ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;"><strong>' + bad.length + (bad.length === 1 ? " email is" : " emails are") + " not ready and will be skipped:</strong>"
+                + '<ul style="margin:4px 0 0 18px;padding:0;">' + bad.map(d => row(d) + "<br><em>" + esc(problems(d)[0]) + "</em></li>").join("") + "</ul></div>" : "")
+            + (unsure ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">' + unsure + (unsure === 1 ? " order has" : " orders have") + " item matches marked LIKELY or GUESS. Creating them together means you have checked each draft.</div>" : "")
+            + (ok.length ? '<div style="margin-top:10px;">Each order is created <strong>Open</strong> under your Wiise login, one after another. Nothing is released or sent to a customer.</div>' : "")
+            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">' + (ok.length ? "No" : "Close") + "</button>" + (ok.length ? '<button class="btn btn-primary" data-dlg="createmany">Yes, create ' + ok.length + "</button>" : "") + "</div>");
+    }
+    async function createMany() {
+        const list = ticked().filter(d => !problems(d).length);
+        closeDlg(); if (!list.length || S.batch) return;
+        S.batch = true;
+        let made = 0; const failed = [];
+        for (let i = 0; i < list.length; i++) {
+            const d = list[i];
+            await createOrder(d, "Creating sales orders in Wiise (" + (i + 1) + " of " + list.length + ")");
+            if (d.status === "created") { made++; d.sel = false; } else failed.push(d);
+            renderList(); renderHist();
+        }
+        S.batch = false;
+        hideBusy();
+        if (failed.length) { S.open = failed[0].id; S.view = {}; }
+        renderList(); renderReview(); renderHist();
+        toast(made + (made === 1 ? " sales order" : " sales orders") + " created" + (failed.length ? "; " + failed.length + " could not be created (still ticked, the reason is on each draft)." : "."));
     }
 
     // =====================================================================
@@ -796,6 +834,8 @@
 #oiRoot .oi-btn { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 #oiRoot .oi-btn:hover { background: rgba(63,81,181,.10); } #oiRoot .oi-btn.active { background: #3f51b5; border-color: #3f51b5; color: #fff; }
 #oiRoot .oi-c-ok { background: #2e7d32; color: #fff; } #oiRoot .oi-c-warn { background: #ef6c00; color: #fff; } #oiRoot .oi-c-bad { background: #c62828; color: #fff; }
+#oiRoot .oi-bulk { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; font-size: 12.5px; } #oiRoot .oi-bulk span { margin-right: auto; opacity: .8; }
+#oiRoot .oi-list input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
 #oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
 #oiRoot .oi-x { border: 0; background: none; cursor: pointer; font-size: 16px; color: #c62828; padding: 2px 6px; }
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
@@ -854,12 +894,16 @@
         if (note) note.textContent = S.ref ? S.ref.customers.length.toLocaleString() + " customers · " + S.ref.items.length.toLocaleString() + " items read from Wiise" + (demo() ? " (demo)" : "") : "";
         const kb2 = $("oiKeyBtn"); if (kb2) kb2.textContent = demo() ? "AI key (demo: not used)" : aiKey() ? "AI key ✓" : "AI key (not set)";
         if (!S.drafts.length) { el.innerHTML = ""; return; }
-        el.innerHTML = '<div class="table-scroll" style="margin-top:14px;"><table class="ds-table oi-list"><thead><tr><th>Status</th><th>Email</th><th>From</th><th>Customer</th><th class="num">Lines</th><th>Result</th><th></th></tr></thead><tbody>'
+        const can = S.drafts.filter(d => d.status === "ready" && d.form), nSel = can.filter(d => d.sel).length;
+        el.innerHTML = (can.length > 1 || nSel ? '<div class="oi-bulk"><span>' + (nSel ? nSel + " of " + can.length + " ticked" : "Tick the emails to create several orders at once.") + "</span>"
+                + '<button class="oi-btn" data-act="selall">' + (nSel === can.length ? "Untick all" : "Tick all") + '</button><button class="btn btn-primary" data-act="createmany"' + (nSel ? "" : " disabled") + ">Create ticked orders" + (nSel ? " (" + nSel + ")" : "") + "</button></div>" : "")
+            + '<div class="table-scroll" style="margin-top:14px;"><table class="ds-table oi-list"><thead><tr><th style="width:28px;"></th><th>Status</th><th>Email</th><th>From</th><th>Customer</th><th class="num">Lines</th><th>Result</th><th></th></tr></thead><tbody>'
             + S.drafts.map(d => {
                 const s = STATUS[d.status], f = d.form, c = f && S.ref && S.ref.custByNo[f.custNo];
                 const res = d.status === "created" ? "<strong>" + esc(d.result.number) + "</strong>" + (d.result.demo ? "" : wiiseDocLinkHtml("Sales Order", d.result.number)) + " · " + esc(f.extDoc)
-                    : d.status === "error" ? esc(d.error) : d.status === "ready" ? "Waiting for your check" : esc(d.step || "");
-                return '<tr data-act="open" data-id="' + d.id + '" class="' + (S.open === d.id ? "on" : "") + '"><td><span class="oi-chip ' + s[1] + '">' + s[0] + "</span></td><td>" + esc((d.mail && d.mail.subject) || d.file.name) + "</td><td>"
+                    : d.status === "error" ? esc(d.error) : d.status === "ready" ? (d.createError ? '<span style="color:#c62828;">Not created: ' + esc(d.createError) + "</span>" : problems(d).length ? '<span style="color:#c62828;">To fix: ' + esc(problems(d)[0]) + "</span>" : "Ready · waiting for your check") : esc(d.step || "");
+                const tick = d.status === "ready" && f ? '<input type="checkbox" data-act="sel" data-id="' + d.id + '"' + (d.sel ? " checked" : "") + ' title="Tick to create this order together with the other ticked ones">' : "";
+                return '<tr data-act="open" data-id="' + d.id + '" class="' + (S.open === d.id ? "on" : "") + '"><td>' + tick + '</td><td><span class="oi-chip ' + s[1] + '">' + s[0] + "</span></td><td>" + esc((d.mail && d.mail.subject) || d.file.name) + "</td><td>"
                     + esc(d.mail ? (d.mail.fromName || d.mail.from) : "") + "</td><td>" + (c ? esc(c.name) : (f ? '<span style="color:#c62828;">not matched</span>' : "")) + '</td><td class="num">' + (f ? f.lines.length : "") + "</td><td>" + res
                     + '</td><td><button class="oi-x" data-act="drop" data-id="' + d.id + '" title="Remove this email from the list (nothing changes in Wiise)">×</button></td></tr>';
             }).join("") + "</tbody></table></div>";
@@ -1073,7 +1117,7 @@
         if (d.status === "error") { el.innerHTML = '<div class="panel"><div class="oi-box oi-err" style="margin:0;"><strong>This email could not be read.</strong><br>' + esc(d.error) + '</div><div style="margin-top:12px;"><button class="btn btn-primary" data-act="reread">Read again</button></div></div>'; return; }
         el.innerHTML = '<div class="oi-two"><div class="panel oi-src"><div class="panel-header"><h2>The original</h2></div><div id="oiSrc">' + sourceHtml(d) + '</div></div><div class="panel"><div class="panel-header"><h2>Draft sales order</h2><span class="oi-sub" style="margin:0;">Check every field against the original</span></div><div id="oiForm">' + formHtml(d) + "</div></div></div>";
     }
-    const renderFoot = () => { const d = cur(), el = $("oiFoot"); if (d && el && d.form) el.innerHTML = footHtml(d); };
+    const renderFoot = () => { const d = cur(), el = $("oiFoot"); if (d && el && d.form) el.innerHTML = footHtml(d); renderList(); };
     const renderForm = () => { const d = cur(), el = $("oiForm"); if (d && el && d.form) { const y = window.scrollY; el.innerHTML = formHtml(d); window.scrollTo(0, y); } renderList(); };
 
     // ---- type-to-search boxes (customer, item) ----
@@ -1164,6 +1208,9 @@
         else if (act === "key") openKeyDialog();
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
         else if (act === "hist") { if (e.target.closest("a")) return; S.histOpen = S.histOpen === b.dataset.ts ? null : b.dataset.ts; renderHistBody(); }
+        else if (act === "sel") { e.stopPropagation(); const x = S.drafts.find(v => v.id === +b.dataset.id); if (x) x.sel = !!b.checked; renderList(); }
+        else if (act === "selall") { const can = S.drafts.filter(v => v.status === "ready" && v.form), on = !can.every(v => v.sel); can.forEach(v => { v.sel = on; }); renderList(); }
+        else if (act === "createmany") confirmCreateMany();
         else if (act === "histx") histExport();
         else if (act === "histclear") confirmClearHist();
         else if (act === "open") { S.open = +b.dataset.id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); }
@@ -1212,6 +1259,7 @@
             if (aiKey() && S.pending) { const p = S.pending; S.pending = null; addFiles(p); }
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
+        else if (a === "createmany") createMany();
         else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; } closeDlg(); renderHist(); }
     }
 
