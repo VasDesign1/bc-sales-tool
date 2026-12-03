@@ -55,7 +55,7 @@
     const MODEL = "claude-opus-5-5";
     const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
     const PRICE_IN = 4, PRICE_OUT = 20;     // US$ per million tokens (Claude Opus 5.5), for the cost note only
-    const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo";
+    const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory";
     const MAX_AI_BYTES = 24 * 1024 * 1024;  // attachments sent to the AI in one request (API limit is 32 MB)
     const LIMITS = { extDoc: 35, name: 100, a1: 100, a2: 50, city: 30, state: 30, pc: 20, contact: 100, phone: 30 };
 
@@ -720,13 +720,14 @@
         try {
             d.result = await wiiseCreateSO(d, text => { if (typeof setBusyDetail === "function") setBusyDetail(text); });
             d.status = "created";
+            histAdd(d);
             if (TEST_MODE) { const m = /(\d+)\s*$/.exec(d.form.extDoc); if (m) { try { localStorage.setItem(NO_STORE, String(Math.max(parseInt(localStorage.getItem(NO_STORE) || "0", 10) || 0, parseInt(m[1], 10)))); } catch (e) {} } }
         } catch (e) {
             d.createError = (e && e.message) || String(e);
         }
         d.busy = false;
         hideBusy();
-        renderList(); renderReview();
+        renderList(); renderReview(); renderHist();
     }
 
     // =====================================================================
@@ -772,6 +773,7 @@
 #oiRoot #oiForm { padding: 2px 16px 16px; } #oiRoot #oiSrc { padding: 10px 14px 14px; }
 #oiRoot .oi-btn { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 #oiRoot .oi-btn:hover { background: rgba(63,81,181,.10); } #oiRoot .oi-btn.active { background: #3f51b5; border-color: #3f51b5; color: #fff; }
+#oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
 #oiRoot .oi-x { border: 0; background: none; cursor: pointer; font-size: 16px; color: #c62828; padding: 2px 6px; }
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
 #oiDlg .oi-card { background: #fff; color: #222; border-radius: 12px; padding: 22px 26px; width: min(640px, 94vw); max-height: 90vh; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.35); font-size: 13.5px; line-height: 1.55; }
@@ -798,7 +800,8 @@
   </div>
   <div id="oiList"></div>
 </div>
-<div id="oiReview"></div>`;
+<div id="oiReview"></div>
+<div id="oiHist"></div>`;
         const dlg = document.createElement("div"); dlg.id = "oiDlg"; document.body.appendChild(dlg);
         const toastEl = document.createElement("div"); toastEl.id = "oiToast"; document.body.appendChild(toastEl);
 
@@ -837,6 +840,69 @@
                     + esc(d.mail ? (d.mail.fromName || d.mail.from) : "") + "</td><td>" + (c ? esc(c.name) : (f ? '<span style="color:#c62828;">not matched</span>' : "")) + '</td><td class="num">' + (f ? f.lines.length : "") + "</td><td>" + res
                     + '</td><td><button class="oi-x" data-act="drop" data-id="' + d.id + '" title="Remove this email from the list (nothing changes in Wiise)">×</button></td></tr>';
             }).join("") + "</tbody></table></div>";
+    }
+
+    // =====================================================================
+    // 6b. History: every order created from this tab, kept in this browser
+    //     (Faik, 2026-12-03: "always hold the history so I can refer back").
+    //     The tool may only READ SharePoint, so the list lives in localStorage:
+    //     it stays through refreshes and restarts, but belongs to this browser
+    //     on this PC. Export to Excel is the backup. The original email and
+    //     attachments are on the order itself in Wiise.
+    // =====================================================================
+    const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(HIST_STORE) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+    function histAdd(d) {
+        const f = d.form, r = d.result, c = S.ref.custByNo[f.custNo] || {}, st = (d.shipTos || []).find(x => x.code === f.shipCode);
+        const rec = {
+            ts: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
+            ship: f.shipMode === "default" ? "Customer's own address" + (addrLine(c) ? " · " + addrLine(c) : "") : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship),
+            assigned: r.assigned || "",
+            lines: r.lines.map(l => { const src = (f.lines.find(x => x.item === l.item) || {}).src; return { item: l.item, name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.q, unit: l.unit || "", wrote: src ? [src.code, src.description].filter(Boolean).join(" · ") : "" }; }),
+            failed: r.failed.map(x => x.item + " (" + x.why + ")"), files: r.files, subject: d.mail.subject || d.file.name, from: d.mail.fromName || d.mail.from || "",
+            usd: d.usd || 0, by: signedIn() ? currentSignInName() : "", demo: !!r.demo,
+        };
+        const all = histLoad(); all.unshift(rec);
+        try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); }
+    }
+    const when = ts => { try { return new Date(ts).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }); } catch (e) { return ts; } };
+    const money = usd => (usd ? "US$" + usd.toFixed(usd < 0.1 ? 3 : 2) : "–");
+    function histRows() {
+        const t = (S.histQ || "").trim().toLowerCase(), all = histLoad();
+        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned].concat(r.lines.map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
+    }
+    function renderHistBody() {
+        const el = $("oiHistBody"); if (!el) return;
+        const rows = histRows();
+        el.innerHTML = rows.length ? rows.map(r => {
+            const open = S.histOpen === r.ts;
+            return '<tr data-act="hist" data-ts="' + escA(r.ts) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + "</td><td><strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) + "</td><td>" + esc(r.ext) + "</td><td>" + esc(r.cust) + "</td><td>" + esc(r.subject)
+                + '</td><td class="num">' + r.lines.length + "</td><td>" + esc(dmy(r.date)) + '</td><td class="num">' + money(r.usd) + "</td></tr>"
+                + (open ? '<tr class="oi-histd"><td colspan="8"><div><strong>Email:</strong> ' + esc(r.subject) + (r.from ? " · from " + esc(r.from) : "") + "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + r.cust) + " · <strong>PO number read:</strong> " + esc(r.po || "none")
+                    + " · <strong>Location:</strong> " + esc(r.loc) + "<br><strong>Deliver to:</strong> " + esc(r.ship) + "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") + (r.by ? " · <strong>Created by:</strong> " + esc(r.by) : "")
+                    + '</div><table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + r.lines.map(l => "<tr><td><strong>" + esc(l.item) + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>"
+                    + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
+                    + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "") + "</td></tr>" : "");
+        }).join("") : '<tr><td colspan="8" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "No orders created from this tab yet.") + "</td></tr>";
+    }
+    function renderHist() {
+        const el = $("oiHist"); if (!el) return;
+        const all = histLoad(), usd = all.reduce((a, r) => a + (r.usd || 0), 0);
+        if (!$("oiHistBody")) {
+            el.innerHTML = '<div class="panel"><div class="panel-header"><h2>History</h2><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
+                + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button></div></div>'
+                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Created</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="oi-note" style="padding:8px 4px 0;">Kept in this browser on this PC. Click a row for the details; the original email and attachments are on the order in Wiise.</div></div>';
+            $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
+        }
+        $("oiHistSum").textContent = all.length + (all.length === 1 ? " order" : " orders") + (usd ? " · AI reading about US$" + usd.toFixed(2) + " in total" : "");
+        renderHistBody();
+    }
+    function histExport() {
+        const rows = [];
+        histRows().forEach(r => r.lines.forEach(l => rows.push({ "Created": when(r.ts), "Sales order": r.so, "External Doc. No.": r.ext, "PO number read": r.po, "Customer No.": r.custNo, "Customer": r.cust, "Location": r.loc, "Requested delivery": dmy(r.date),
+            "Deliver to": r.ship, "Assigned User ID": r.assigned, "Item": l.item, "Description": l.name, "Qty": l.q, "Unit": l.unit, "Customer wrote": l.wrote, "Email": r.subject, "From": r.from, "Attachments": (r.files || []).join(", "), "AI cost (US$, whole order)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
+        if (!rows.length) { toast("There is nothing in the history to export."); return; }
+        if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
     }
 
     // ---- left: the original ----
@@ -925,7 +991,7 @@
                 + (r.assignNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.assignNote) + "</div>" : "")
                 + (r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(x => esc(x.item) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + (r.fileFailed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Not attached:</strong> ' + r.fileFailed.map(x => esc(x.name) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
-                + '<div style="margin-top:6px;">The order is Open in Wiise, not released. Check the units and prices there.</div></div>';
+                + '<div style="margin-top:6px;">The order is Open in Wiise, not released. Check the units and prices there.' + (d.usd ? " AI reading cost about " + money(d.usd) + "." : "") + "</div></div>";
         } else {
             const p = problems(d);
             if (d.createError) h += '<div class="oi-box oi-err"><strong>The order was not created.</strong><br>' + esc(d.createError) + "</div>";
@@ -1032,6 +1098,8 @@
         if (act === "pick") $("oiFile").click();
         else if (act === "key") openKeyDialog();
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
+        else if (act === "hist") { if (e.target.closest("a")) return; S.histOpen = S.histOpen === b.dataset.ts ? null : b.dataset.ts; renderHistBody(); }
+        else if (act === "histx") histExport();
         else if (act === "open") { S.open = +b.dataset.id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); }
         else if (!d) return;
         else if (act === "view") { S.view.att = +b.dataset.i; $("oiSrc").innerHTML = sourceHtml(d); }
@@ -1105,7 +1173,7 @@
     window.renderOrderInbox = function () {
         if (!allowed()) return;
         build();
-        renderList();
+        renderList(); renderHist();
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
