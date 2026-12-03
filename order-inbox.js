@@ -58,6 +58,8 @@
     const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
     const PRICE_IN = 4, PRICE_OUT = 20;     // US$ per million tokens (Claude Opus 5.5), for the cost note only
     const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory", CLEAR_STORE = "bcstOrderInboxHistoryCleared";
+    const MAX_PIC_BYTES = 3.5 * 1024 * 1024;  // one picture inside a Word document (API limit is 5 MB once encoded)
+    const MAX_DOC_PICS = 10;                  // pictures taken from one Word document
     const MAX_AI_BYTES = 24 * 1024 * 1024;  // attachments sent to the AI in one request (API limit is 32 MB)
     const LIMITS = { extDoc: 35, name: 100, a1: 100, a2: 50, city: 30, state: 30, pc: 20, contact: 100, phone: 30, work: 1000 };
 
@@ -94,7 +96,9 @@
         if (bytes && bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return "pdf";
         if (e === "pdf" || m === "application/pdf") return "pdf";
         if (/^(png|jpe?g|gif|webp)$/.test(e) || /^image\/(png|jpeg|gif|webp)$/.test(m)) return "image";
-        if (/^(xlsx|xlsm|xls|csv)$/.test(e)) return "sheet";
+        if (/^(xlsx|xlsm|xlsb|xls|ods|csv)$/.test(e) || /spreadsheetml|ms-excel/.test(m)) return "sheet";
+        if (/^(docx|docm|dotx|dotm)$/.test(e) || /wordprocessingml/.test(m)) return "word";
+        if (/^(doc|dot|rtf)$/.test(e) || m === "application/msword") return "oldword";
         if (/^(txt|htm|html)$/.test(e) || /^text\//.test(m)) return "text";
         if (/^(msg|eml)$/.test(e)) return "mail";
         return "other";
@@ -214,11 +218,66 @@
         return out;
     }
 
+    // ---- Word (.docx) ----
+    // A .docx is a zip of XML. The words and tables come out as text (table cells
+    // split by " | "), and pictures pasted into the document (a scanned or
+    // photographed order) come out as pictures, so the AI sees those too.
+    function docxText(u8) {
+        const doc = new DOMParser().parseFromString(td("utf-8").decode(u8), "application/xml");
+        const walk = n => {
+            let s = "";
+            for (const c of n.childNodes) {
+                if (c.nodeType !== 1) continue;
+                const ln = c.localName;
+                if (ln === "t") s += c.textContent;
+                else if (/Pr$/.test(ln) || ln === "tblGrid" || ln === "Fallback" || ln === "del" || ln === "moveFrom" || ln === "instrText") continue;   // settings, duplicates and deleted (tracked-change) text
+                else if (ln === "tab") s += "\t";
+                else if (ln === "br" || ln === "cr") s += "\n";
+                else if (ln === "noBreakHyphen") s += "-";
+                else if (ln === "p") s += walk(c) + "\n";
+                else if (ln === "tc") s += walk(c).trim().replace(/\s*\n\s*/g, " / ") + " | ";
+                else if (ln === "tr") s += walk(c).replace(/ \| $/, "") + "\n";
+                else s += walk(c);
+            }
+            return s;
+        };
+        return walk(doc).replace(/\u00a0/g, " ").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    }
+    function readDocx(u8) {
+        if (typeof XLSX === "undefined" || !XLSX.CFB) throw new Error("the file reader has not loaded yet");
+        const zip = XLSX.CFB.read(u8, { type: "array" }), parts = {};
+        zip.FullPaths.forEach((p, i) => { const k = p.toLowerCase().indexOf("word/"), e = zip.FileIndex[i]; if (k >= 0 && e && e.content && e.content.length) parts[p.slice(k)] = e.content instanceof Uint8Array ? e.content : new Uint8Array(e.content); });
+        if (!parts["word/document.xml"]) throw new Error("it is not a Word document");
+        const num = s => +(/(\d+)\.\w+$/.exec(s) || [0, 0])[1], names = Object.keys(parts).sort((a, b) => num(a) - num(b));
+        const seen = {}, bits = [];
+        names.filter(n => /^word\/header\d*\.xml$/i.test(n)).concat(["word/document.xml"], names.filter(n => /^word\/footer\d*\.xml$/i.test(n)))
+            .forEach(n => { const t = docxText(parts[n]); if (t && !seen[t]) { seen[t] = 1; bits.push(t); } });
+        const pics = names.filter(n => /^word\/media\/.+\.(png|jpe?g|gif)$/i.test(n) && parts[n].length >= 5000 && parts[n].length <= MAX_PIC_BYTES)
+            .map(n => ({ name: n.slice(n.lastIndexOf("/") + 1), bytes: parts[n] }));
+        return { texts: bits.length ? [{ label: "", text: bits.join("\n\n") }] : [], pics: pics };
+    }
+    // What a Word or Excel attachment holds, worked out once: { texts: [{ label, text }], pics: [{ name, bytes }], err }.
+    function opened(a) {
+        if (a._open) return a._open;
+        const kind = kindOf(a.name, a.mime, a.bytes);
+        let o = { texts: [], pics: [], err: "" };
+        try {
+            if (kind === "sheet") {
+                const wb = XLSX.read(a.bytes, { type: "array" });
+                wb.SheetNames.forEach(n => { const csv = XLSX.utils.sheet_to_csv(wb.Sheets[n], { blankrows: false }); if (csv.trim()) o.texts.push({ label: " (sheet \"" + n + "\")", text: csv }); });
+            } else if (kind === "word") {
+                o = readDocx(a.bytes);
+                if (!o.texts.length && !o.pics.length) o.err = "no text or pictures were found in it";
+            }
+        } catch (e) { o = { texts: [], pics: [], err: kind === "sheet" ? "the spreadsheet could not be opened" : "the Word document could not be opened" }; }
+        return (a._open = o);
+    }
+
     function readDropped(name, type, u8) {
         const e = ext(name);
         if (e === "msg") return parseMsg(u8);
         if (e === "eml") return parseEml(u8);
-        // a loose purchase order (PDF, picture, spreadsheet): treated as an email with one attachment
+        // a loose purchase order (PDF, Word, picture, spreadsheet): treated as an email with one attachment
         return { subject: name, fromName: "", from: "", to: "", date: "", body: "", atts: [{ name: name, mime: type || "", cid: "", bytes: u8 }], notes: [], loose: true };
     }
 
@@ -454,11 +513,20 @@
                 blocks.push({ type: "text", text: "Attachment: " + a.name });
                 blocks.push(kind === "pdf" ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: b64(a.bytes) } }
                     : { type: "image", source: { type: "base64", media_type: imageMime(a.name, a.mime), data: b64(a.bytes) } });
-            } else if (kind === "sheet") {
-                try {
-                    const wb = XLSX.read(a.bytes, { type: "array" });
-                    wb.SheetNames.forEach(n => { const csv = XLSX.utils.sheet_to_csv(wb.Sheets[n], { blankrows: false }); if (csv.trim()) texts.push("Attachment: " + a.name + " (sheet \"" + n + "\")\n" + csv); });
-                } catch (e) { a.unread = "the spreadsheet could not be opened"; notes.push("\"" + a.name + "\" was not read by the AI: " + a.unread + "."); }
+            } else if (kind === "sheet" || kind === "word") {
+                const o = opened(a);
+                if (o.err) { a.unread = o.err; notes.push("\"" + a.name + "\" was not read by the AI: " + a.unread + "." + (kind === "word" ? " If it holds the order, save it as a PDF and drag that in." : "")); return; }
+                o.texts.forEach(t => texts.push("Attachment: " + a.name + t.label + "\n" + t.text));
+                let left = 0;
+                o.pics.forEach((p, i) => {
+                    if (i >= MAX_DOC_PICS || bytes + p.bytes.length > MAX_AI_BYTES) { left++; return; }
+                    bytes += p.bytes.length;
+                    blocks.push({ type: "text", text: "Picture inside the attachment " + a.name + ":" });
+                    blocks.push({ type: "image", source: { type: "base64", media_type: imageMime(p.name, ""), data: b64(p.bytes) } });
+                });
+                if (left) notes.push(left + (left === 1 ? " picture" : " pictures") + " inside \"" + a.name + "\" " + (left === 1 ? "was" : "were") + " not read by the AI (too many or too large). Check the document yourself.");
+            } else if (kind === "oldword") {
+                a.unread = "old-style Word file"; notes.push("\"" + a.name + "\" was not read by the AI: it is an old-style Word file (." + ext(a.name) + "). Open it in Word, save it as .docx or PDF and drag that in.");
             } else if (kind === "text") {
                 const t = td("utf-8").decode(a.bytes);
                 texts.push("Attachment: " + a.name + "\n" + (/^html?$/.test(ext(a.name)) ? htmlToText(t) : t));
@@ -860,8 +928,8 @@
   </div></div>
   <div class="oi-drop" id="oiDrop">
     <b>Drag customer emails here</b>
-    <div class="oi-sub">Straight from Outlook, or an email saved as a file (.msg / .eml). A purchase order on its own (PDF, picture or Excel) works too. Several at once is fine.</div>
-    <div style="margin-top:12px;"><button class="btn btn-primary" data-act="pick">Choose files…</button><input type="file" id="oiFile" multiple style="display:none;" accept=".msg,.eml,.pdf,.png,.jpg,.jpeg,.gif,.webp,.xlsx,.xls,.csv"></div>
+    <div class="oi-sub">Straight from Outlook, or an email saved as a file (.msg / .eml). A purchase order on its own (PDF, Word, Excel or picture) works too. Several at once is fine.</div>
+    <div style="margin-top:12px;"><button class="btn btn-primary" data-act="pick">Choose files…</button><input type="file" id="oiFile" multiple style="display:none;" accept=".msg,.eml,.pdf,.docx,.docm,.png,.jpg,.jpeg,.gif,.webp,.xlsx,.xlsm,.xlsb,.xls,.csv"></div>
   </div>
   <div id="oiList"></div>
 </div>
@@ -1177,7 +1245,7 @@
     function blobUrl(d, i) { const a = d.mail.atts[i]; if (!a._url) { const k = kindOf(a.name, a.mime, a.bytes); a._url = URL.createObjectURL(new Blob([a.bytes], { type: k === "pdf" ? "application/pdf" : k === "image" ? imageMime(a.name, a.mime) : "application/octet-stream" })); } return a._url; }
     function sourceHtml(d) {
         const m = d.mail, v = S.view;
-        if (v.att == null) { const first = m.atts.findIndex(a => !a.skip && /^(pdf|image)$/.test(kindOf(a.name, a.mime, a.bytes))); v.att = (m.loose || (!m.body.trim() && first >= 0)) ? first : -1; }
+        if (v.att == null) { const first = m.atts.findIndex(a => !a.skip && /^(pdf|image|word|sheet)$/.test(kindOf(a.name, a.mime, a.bytes))); v.att = (m.loose || (!m.body.trim() && first >= 0)) ? first : -1; }
         const tabs = (m.loose ? "" : '<button class="oi-btn' + (v.att === -1 ? " active" : "") + '" data-act="view" data-i="-1">Email</button>')
             + m.atts.map((a, i) => a.skip ? "" : '<button class="oi-btn' + (v.att === i ? " active" : "") + '" data-act="view" data-i="' + i + '" title="' + escA(a.name) + '">' + esc(a.name.length > 34 ? a.name.slice(0, 31) + "…" : a.name) + "</button>").join("");
         let body;
@@ -1185,7 +1253,9 @@
             body = '<div class="oi-mailhead"><strong>' + esc(m.subject || "(no subject)") + "</strong><br>From: " + esc(m.fromName) + " &lt;" + esc(m.from) + "&gt;" + (m.date ? "<br>Sent: " + esc(new Date(m.date).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", dateStyle: "medium", timeStyle: "short" })) : "") + "</div><pre>" + esc(m.body || "(no text in the email)") + "</pre>";
         } else {
             const a = m.atts[v.att], k = kindOf(a.name, a.mime, a.bytes);
+            const o = (k === "word" || k === "sheet") ? opened(a) : null;
             body = k === "pdf" ? '<iframe src="' + blobUrl(d, v.att) + '#view=FitH" title="' + escA(a.name) + '"></iframe>' : k === "image" ? '<img src="' + blobUrl(d, v.att) + '" alt="' + escA(a.name) + '">'
+                : (o && !o.err) ? '<div class="oi-mailhead"><strong>' + esc(a.name) + "</strong> (" + kb(a.bytes.length) + ') · the text the AI reads' + (o.pics.length ? ", plus " + o.pics.length + (o.pics.length === 1 ? " picture" : " pictures") + " inside it" : "") + ' · <a href="' + blobUrl(d, v.att) + '" download="' + escA(a.name) + '">Download the original</a></div><pre>' + esc(o.texts.map(t => (t.label ? t.label.trim() + "\n" : "") + t.text).join("\n\n") || "(no text, pictures only)") + "</pre>"
                 : "<pre>" + esc(a.name) + " (" + kb(a.bytes.length) + ") has no preview here.</pre><div style=\"padding:0 14px 14px;\"><a href=\"" + blobUrl(d, v.att) + "\" download=\"" + escA(a.name) + "\">Download it</a></div>";
         }
         return '<div class="oi-tabs">' + tabs + '</div><div class="oi-view">' + body + "</div>";
