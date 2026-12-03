@@ -547,7 +547,7 @@
                 shipMode: "", shipCode: "",
                 ship: { name: st.name || "", contact: st.contact || "", phone: st.phone || "", a1: st.address_line1 || "", a2: st.address_line2 || "", city: (st.suburb || "").toUpperCase(), state: (st.state || "").toUpperCase(), pc: st.postcode || "" },
                 lines: lines,
-                attach: d.mail.atts.map(a => !a.skip && !(a.cid && kindOf(a.name, a.mime, a.bytes) === "image")), attachEmail: !d.mail.loose && !d.mail.atts.some(a => !a.skip && !(a.cid && kindOf(a.name, a.mime, a.bytes) === "image")),
+                attach: d.mail.atts.map(a => !a.skip && !(a.cid && kindOf(a.name, a.mime, a.bytes) === "image")), attachEmail: !d.mail.loose,      // the email itself is always ticked, like the PO (Faik, 2026-12-03)
             };
             await customerChanged(d, true);
             d.status = "ready"; d.step = "";
