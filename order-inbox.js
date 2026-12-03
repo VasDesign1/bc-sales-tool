@@ -57,7 +57,7 @@
     const MODEL = "claude-opus-5-5";
     const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
     const PRICE_IN = 4, PRICE_OUT = 20;     // US$ per million tokens (Claude Opus 5.5), for the cost note only
-    const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory";
+    const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory", CLEAR_STORE = "bcstOrderInboxHistoryCleared";
     const MAX_AI_BYTES = 24 * 1024 * 1024;  // attachments sent to the AI in one request (API limit is 32 MB)
     const LIMITS = { extDoc: 35, name: 100, a1: 100, a2: 50, city: 30, state: 30, pc: 20, contact: 100, phone: 30, work: 1000 };
 
@@ -917,8 +917,67 @@
     //     on this PC. Export to Excel is the backup. The original email and
     //     attachments are on the order itself in Wiise.
     // =====================================================================
+    // ---- History kept with the person's Microsoft account, not the browser (Faik, 2026-12-03) ----
+    // One small file, order-inbox-history.json, in the signed-in person's own OneDrive app folder
+    // (OneDrive > Apps > this tool). Permission Files.ReadWrite.AppFolder: the tool can write to that
+    // one folder and nowhere else. It needs a one-time Microsoft approval, asked for by a button.
+    // This browser's copy stays as the working copy and the two are merged, so nothing is lost if
+    // OneDrive cannot be reached. "Clear history" stamps a time, so another PC cannot bring rows back.
+    const CLOUD_SCOPES = ["https://graph.microsoft.com/Files.ReadWrite.AppFolder"];
+    const CLOUD_URL = "https://graph.microsoft.com/v1.0/me/drive/special/approot:/order-inbox-history.json:/content";
+    const CLOUD = { state: "off", why: "", timer: null, running: false, again: false };
+    const clearedAt = () => { try { return localStorage.getItem(CLEAR_STORE) || ""; } catch (e) { return ""; } };
+    const histKey = r => r.hid || (r.ts + "|" + (r.so || ""));
+    const histRank = r => (histState(r) === "created" ? 1e6 : 0) + (r.reads || 0) * 10 + (r.created ? 1 : 0);
+    function histMerge(a, b, cleared) {
+        const m = new Map();
+        (a || []).concat(b || []).forEach(r => { if (!r || !r.ts || (cleared && r.ts <= cleared)) return; const k = histKey(r), o = m.get(k); if (!o || histRank(r) > histRank(o)) m.set(k, r); });
+        return Array.from(m.values()).sort((x, y) => String(y.ts).localeCompare(String(x.ts)));
+    }
+    async function cloudToken(ask) {
+        const acc = bcMsalInstance.getAllAccounts()[0];
+        if (!acc) throw new Error("not signed in");
+        try { return (await bcMsalInstance.acquireTokenSilent({ scopes: CLOUD_SCOPES, account: acc })).accessToken; }
+        catch (e) { if (!ask) { const x = new Error("approval needed"); x.need = true; throw x; } }
+        return (await bcMsalInstance.acquireTokenPopup({ scopes: CLOUD_SCOPES, account: acc })).accessToken;
+    }
+    async function cloudSync(ask) {
+        if (demo() || !signedIn()) return;
+        if (CLOUD.running) { CLOUD.again = true; return; }
+        CLOUD.running = true;
+        try {
+            const tok = await cloudToken(ask), H = { Authorization: "Bearer " + tok };
+            let remote = { clearedAt: "", rows: [] };
+            const r = await fetch(CLOUD_URL, { headers: H, cache: "no-store" });
+            if (r.ok) { try { const j = await r.json(); if (j && Array.isArray(j.rows)) remote = j; } catch (e) {} }
+            else if (r.status !== 404) throw new Error("OneDrive answered " + r.status);
+            const cut = clearedAt() > (remote.clearedAt || "") ? clearedAt() : (remote.clearedAt || "");
+            const merged = histMerge(histLoad(), remote.rows, cut);
+            try { localStorage.setItem(HIST_STORE, JSON.stringify(merged)); if (cut) localStorage.setItem(CLEAR_STORE, cut); } catch (e) {}
+            const body = JSON.stringify({ clearedAt: cut, rows: merged });
+            if (body !== JSON.stringify({ clearedAt: remote.clearedAt || "", rows: remote.rows })) {
+                const w = await fetch(CLOUD_URL, { method: "PUT", headers: Object.assign({ "Content-Type": "application/json" }, H), body: body });
+                if (!w.ok) throw new Error("OneDrive did not save the history (" + w.status + ")");
+            }
+            CLOUD.state = "on"; CLOUD.why = "";
+        } catch (e) {
+            if (e && e.need) CLOUD.state = "need"; else { CLOUD.state = "error"; CLOUD.why = String((e && (e.errorMessage || e.message)) || e).slice(0, 160); console.warn("[Order Inbox] history sync:", e); }
+        }
+        CLOUD.running = false;
+        renderHist();
+        if (CLOUD.again) { CLOUD.again = false; cloudSync(false); }
+    }
+    const cloudSoon = () => { if (CLOUD.state !== "on") return; clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(() => cloudSync(false), 1200); };
+    function cloudNoteHtml() {
+        if (demo()) return "Demo: the history is kept in this browser only.";
+        if (CLOUD.state === "on") return '<strong style="color:#2e7d32;">Saved to your Microsoft account.</strong> You see the same history from any PC or browser you sign in from (the file is in your OneDrive, under Apps).';
+        if (CLOUD.state === "need") return '<strong style="color:#c62828;">The history is only in this browser so far.</strong> <button class="oi-btn" data-act="cloudon">Keep it in my Microsoft account</button> One-time Microsoft approval; after that it follows you to any PC.';
+        if (CLOUD.state === "error") return '<strong style="color:#c62828;">The history could not be saved to your Microsoft account just now</strong> (' + esc(CLOUD.why) + '). It is safe in this browser. <button class="oi-btn" data-act="cloudon">Try again</button>';
+        return "Checking your saved history…";
+    }
+
     const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(HIST_STORE) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
-    const histSave = all => { try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); } };
+    const histSave = all => { try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); } cloudSoon(); };
     const histState = r => r.state || (r.so ? "created" : "read");
     const histWho = () => (signedIn() ? currentSignInName() : "");
     // Every AI read is a charge, so every read is a history row (Faik, 2026-12-03), whether or not an
@@ -989,10 +1048,11 @@
                 + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
                 + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
                 + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
-                + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Kept in this browser on this PC. Click a row for the details; the original email and attachments are on the order in Wiise.</div></div>';
+                + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a row for the details; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
             $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
         }
         $("oiHistSum").textContent = all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
+        const cn = $("oiHistCloud"), ch = cloudNoteHtml(); if (cn && cn.dataset.h !== ch) { cn.dataset.h = ch; cn.innerHTML = ch; }
         renderHistBody();
     }
     function histExport() {
@@ -1006,7 +1066,7 @@
         if (!histOwner()) return;
         const n = histLoad().length;
         if (!n) { toast("The history is already empty."); return; }
-        dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History in this browser. It cannot be undone. Export to Excel first if you want a copy."
+        dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History" + (CLOUD.state === "on" ? ", here and in your Microsoft account" : " in this browser") + ". It cannot be undone. Export to Excel first if you want a copy."
             + '<br><br>The sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="histclear">Yes, clear it</button></div>');
     }
 
@@ -1213,6 +1273,7 @@
         else if (act === "createmany") confirmCreateMany();
         else if (act === "histx") histExport();
         else if (act === "histclear") confirmClearHist();
+        else if (act === "cloudon") { CLOUD.state = "off"; renderHist(); cloudSync(true); }
         else if (act === "open") { S.open = +b.dataset.id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); }
         else if (!d) return;
         else if (act === "view") { S.view.att = +b.dataset.i; $("oiSrc").innerHTML = sourceHtml(d); }
@@ -1260,7 +1321,7 @@
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
         else if (a === "createmany") createMany();
-        else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; } closeDlg(); renderHist(); }
+        else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; if (CLOUD.state === "on") cloudSync(false); } closeDlg(); renderHist(); }
     }
 
     // =====================================================================
@@ -1290,8 +1351,9 @@
         if (!allowed()) return;
         build();
         renderList(); renderHist();
+        if (!S.cloudStarted && !demo() && signedIn()) { S.cloudStarted = true; cloudSync(false); }
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
-    window.orderInbox = { state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
+    window.orderInbox = { histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
 })();
