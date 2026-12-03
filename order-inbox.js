@@ -30,6 +30,8 @@
                                            10KP follows by itself)
      PATCH  ODataV4   salesDocuments(id)   assignedUserId = the signed-in
                                            person's Wiise user
+     PATCH  ODataV4   salesDocuments(id)/workDescription   delivery
+                                           instructions (text stream)
      POST   api/v2.0  salesOrders(id)/salesOrderLines
      POST   api/v2.0  documentAttachments  + PATCH .../attachmentContent
    Nothing is ever retried: a repeated POST would create a second order.
@@ -57,7 +59,7 @@
     const PRICE_IN = 4, PRICE_OUT = 20;     // US$ per million tokens (Claude Opus 5.5), for the cost note only
     const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory";
     const MAX_AI_BYTES = 24 * 1024 * 1024;  // attachments sent to the AI in one request (API limit is 32 MB)
-    const LIMITS = { extDoc: 35, name: 100, a1: 100, a2: 50, city: 30, state: 30, pc: 20, contact: 100, phone: 30 };
+    const LIMITS = { extDoc: 35, name: 100, a1: 100, a2: 50, city: 30, state: 30, pc: 20, contact: 100, phone: 30, work: 1000 };
 
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -327,18 +329,24 @@
         const sa = new Set(ta), sb = new Set(tb), inter = [...sa].filter(w => sb.has(w)).length;
         return inter / (sa.size + sb.size - inter) >= 0.6;
     }
+    // Pick-up (Faik, 2026-12-03): when the customer collects, the order uses the customer's pick-up
+    // ship-to address. In Wiise that is ship-to code 2 on nearly every customer, recognised here by
+    // "pick up" in its name or address, so a customer whose code 2 is a real site is not mistaken.
+    const isPickup = x => /pick\s*-?\s*up|p\/up|\bcollect/i.test([x.name, x.a1, x.a2].join(" "));
+    const pickupOf = list => { const all = (list || []).filter(x => x.pickup); return all.find(x => x.code === "2") || all[0] || null; };
+
     async function loadShipTos(custNo) {
-        if (demo()) return DEMO.shipTos[custNo] || [];
+        if (demo()) return (DEMO.shipTos[custNo] || []).map(x => (x.pickup = isPickup(x), x));
         const byCode = (a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true });
         // The customer's full ship-to list: page 300 published by Faik as web service "ShipToAddresses" (2026-12-03).
         try {
             const list = await getAll(odBase() + "/ShipToAddresses?$filter=" + encodeURIComponent("Customer_No eq '" + q(custNo) + "'"));
-            return list.map(r => ({ code: r.Code, name: r.Name || "", a1: r.Address || "", a2: r.Address_2 || "", city: r.City || "", state: r.County || "", pc: r.Post_Code || "" })).sort(byCode);
+            return list.map(r => ({ code: r.Code, name: r.Name || "", a1: r.Address || "", a2: r.Address_2 || "", city: r.City || "", state: r.County || "", pc: r.Post_Code || "" })).map(x => (x.pickup = isPickup(x), x)).sort(byCode);
         } catch (e) { console.warn("[Order Inbox] ship-to list not readable, using the codes on open documents:", e.message || e); }
         const rows = await getAll(odBase() + "/salesDocuments?$filter=" + encodeURIComponent("sellToCustomerNumber eq '" + q(custNo) + "'"));
         const seen = {}, out = [];
         rows.forEach(r => { if (r.shipToCode && !seen[r.shipToCode]) { seen[r.shipToCode] = 1; out.push({ code: r.shipToCode, name: r.shipToName || "", a1: r.shipToAddress || "", a2: r.shipToAddress2 || "", city: r.shipToCity || "", state: r.shipToCounty || "", pc: r.shipToPostCode || "" }); } });
-        return out.sort((a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
+        return out.map(x => (x.pickup = isPickup(x), x)).sort(byCode);
     }
 
     // =====================================================================
@@ -533,7 +541,7 @@
             const st = ai.ship_to || {};
             d.form = {
                 custNo: cust.no, custConf: cust.conf, custWhy: cust.why,
-                poRead: ai.po_number || "", extDoc: TEST_MODE ? TEST_PREFIX + (await nextTestNo()) : (ai.po_number || "").slice(0, LIMITS.extDoc),
+                work: String(ai.delivery_instructions || "").slice(0, LIMITS.work), poRead: ai.po_number || "", extDoc: TEST_MODE ? TEST_PREFIX + (await nextTestNo()) : (ai.po_number || "").slice(0, LIMITS.extDoc),
                 loc: BRANCHES[0],
                 date: /^\d{4}-\d{2}-\d{2}$/.test(ai.delivery_date || "") ? ai.delivery_date : "",
                 shipMode: "", shipCode: "",
@@ -560,7 +568,14 @@
         if (!first && f.shipMode === "custom") return;      // an address typed by hand stays
         f.shipMode = ""; f.shipCode = "";
         if (!c) return;
-        if (!hasRead) { if (d.ai && d.ai.delivery_method === "pickup") f.shipMode = "default"; return; }
+        if (d.ai && d.ai.delivery_method === "pickup") {
+            const pk = pickupOf(d.shipTos);
+            if (pk) { f.shipMode = "code"; f.shipCode = pk.code; return; }
+            const msg = "The customer will pick up, but this customer has no pick-up ship-to address in Wiise. Choose the delivery address yourself.";
+            if (d.notes.indexOf(msg) < 0) d.notes.push(msg);
+            return;
+        }
+        if (!hasRead) return;
         if (sameAddress(read, c)) { f.shipMode = "default"; return; }
         const hit = d.shipTos.find(s => sameAddress(read, s));
         if (hit) { f.shipMode = "code"; f.shipCode = hit.code; return; }
@@ -642,11 +657,11 @@
         if (f.attachEmail && !d.mail.loose) files.push({ name: d.file.name, bytes: d.file.bytes });
         if (demo()) {      // localhost preview: pretend, so the screens can be tried
             await new Promise(r => setTimeout(r, 500));
-            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.item, q: Number(l.qty), unit: (ref.itemByNo[l.item] || {}).unit })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "" };
+            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.item, q: Number(l.qty), unit: (ref.itemByNo[l.item] || {}).unit })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "", work: (f.work || "").trim(), workNote: "" };
         }
         const base = await apiBase();
         const who = await wiiseUser();
-        let assigned = who.id, assignNote = "";
+        let assigned = who.id, assignNote = "", work = (f.work || "").trim(), workNote = "";
         say("Creating the order…");
         let r = await fetch(base + "/salesOrders", { method: "POST", headers: await hdr(), body: JSON.stringify({ customerNumber: f.custNo, externalDocumentNumber: f.extDoc.trim(), orderDate: today(), requestedDeliveryDate: f.date }) });
         let t = await r.text();
@@ -676,6 +691,11 @@
                 r = await patch({ assignedUserId: assigned });
                 if (!r.ok) { assignNote = "Wiise did not accept " + assigned + " as Assigned User ID (" + errText(r.status, await r.text()) + "), so it was left blank."; assigned = ""; }
             } else assignNote = "Your Wiise user could not be worked out, so Assigned User ID was left blank.";
+            if (work) {          // Work Description is a text stream on the order; never a reason to lose the order
+                say(so.number + ": writing the Work Description…");
+                r = await fetch(sd + "/workDescription", { method: "PATCH", headers: { Authorization: "Bearer " + (await bcGetToken()), "If-Match": "*", "Content-Type": "application/octet-stream" }, body: new TextEncoder().encode(work) });
+                if (!r.ok) { workNote = "The Work Description could not be written (" + errText(r.status, await r.text()) + "). Type it on the order: " + work; work = ""; }
+            }
             r = await fetch(sd, { headers: await hdr() });
             const now = r.ok ? await r.json() : {};
             if (assigned && String(now.assignedUserId || "").toUpperCase() !== assigned) { assignNote = "Wiise did not keep " + assigned + " as Assigned User ID; set it on the order."; assigned = ""; }
@@ -710,7 +730,7 @@
                 done.push(x.name);
             } catch (e) { fileFailed.push({ name: x.name, why: e.message || String(e) }); }
         }
-        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote };
+        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote, work: work, workNote: workNote };
     }
 
     async function createOrder(d) {
@@ -856,7 +876,7 @@
         const rec = {
             ts: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
             ship: f.shipMode === "default" ? "Customer's own address" + (addrLine(c) ? " · " + addrLine(c) : "") : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship),
-            assigned: r.assigned || "",
+            assigned: r.assigned || "", work: r.work || "",
             lines: r.lines.map(l => { const src = (f.lines.find(x => x.item === l.item) || {}).src; return { item: l.item, name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.q, unit: l.unit || "", wrote: src ? [src.code, src.description].filter(Boolean).join(" · ") : "" }; }),
             failed: r.failed.map(x => x.item + " (" + x.why + ")"), files: r.files, subject: d.mail.subject || d.file.name, from: d.mail.fromName || d.mail.from || "",
             usd: d.usd || 0, by: signedIn() ? currentSignInName() : "", demo: !!r.demo,
@@ -878,7 +898,7 @@
             return '<tr data-act="hist" data-ts="' + escA(r.ts) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + "</td><td><strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) + "</td><td>" + esc(r.ext) + "</td><td>" + esc(r.cust) + "</td><td>" + esc(r.subject)
                 + '</td><td class="num">' + r.lines.length + "</td><td>" + esc(dmy(r.date)) + '</td><td class="num">' + money(r.usd) + "</td></tr>"
                 + (open ? '<tr class="oi-histd"><td colspan="8"><div><strong>Email:</strong> ' + esc(r.subject) + (r.from ? " · from " + esc(r.from) : "") + "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + r.cust) + " · <strong>PO number read:</strong> " + esc(r.po || "none")
-                    + " · <strong>Location:</strong> " + esc(r.loc) + "<br><strong>Deliver to:</strong> " + esc(r.ship) + "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") + (r.by ? " · <strong>Created by:</strong> " + esc(r.by) : "")
+                    + " · <strong>Location:</strong> " + esc(r.loc) + "<br><strong>Deliver to:</strong> " + esc(r.ship) + (r.work ? "<br><strong>Work Description:</strong> " + esc(r.work) : "") + "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") + (r.by ? " · <strong>Created by:</strong> " + esc(r.by) : "")
                     + '</div><table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + r.lines.map(l => "<tr><td><strong>" + esc(l.item) + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>"
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "") + "</td></tr>" : "");
@@ -900,7 +920,7 @@
     function histExport() {
         const rows = [];
         histRows().forEach(r => r.lines.forEach(l => rows.push({ "Created": when(r.ts), "Sales order": r.so, "External Doc. No.": r.ext, "PO number read": r.po, "Customer No.": r.custNo, "Customer": r.cust, "Location": r.loc, "Requested delivery": dmy(r.date),
-            "Deliver to": r.ship, "Assigned User ID": r.assigned, "Item": l.item, "Description": l.name, "Qty": l.q, "Unit": l.unit, "Customer wrote": l.wrote, "Email": r.subject, "From": r.from, "Attachments": (r.files || []).join(", "), "AI cost (US$, whole order)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
+            "Deliver to": r.ship, "Assigned User ID": r.assigned, "Work Description": r.work || "", "Item": l.item, "Description": l.name, "Qty": l.q, "Unit": l.unit, "Customer wrote": l.wrote, "Email": r.subject, "From": r.from, "Attachments": (r.files || []).join(", "), "AI cost (US$, whole order)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
         if (!rows.length) { toast("There is nothing in the history to export."); return; }
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
     }
@@ -955,8 +975,10 @@
                 f.shipMode === "code" ? '<div style="margin:2px 0 4px 22px;"><select class="oi-in w' + (f.shipCode ? "" : " bad") + '" data-f="shipCode"' + ro + '><option value="">Choose…</option>' + (d.shipTos || []).map(x => '<option value="' + escA(x.code) + '"' + (f.shipCode === x.code ? " selected" : "") + ">" + esc(x.code + " · " + addrLine(x)) + "</option>").join("") + "</select></div>" : "")
             + opt("custom", "Custom address",
                 f.shipMode === "custom" ? '<div class="oi-addr"><div class="full">' + sIn("name", "Name (site or business)", "w" + (s.name.trim() ? "" : " bad")) + '</div><div class="full">' + sIn("a1", "Street address", "w" + (s.a1.trim() ? "" : " bad")) + '</div><div class="full">' + sIn("a2", "Address line 2", "w") + "</div><div>" + sIn("city", "Suburb", "w") + '</div><div style="display:flex;gap:6px;">' + sIn("state", "State", "w") + sIn("pc", "Postcode", "w") + "</div><div>" + sIn("contact", "Site contact", "w") + "</div><div>" + sIn("phone", "Phone", "w") + "</div></div>" : "")
-            + read("Read from the email", readAddr || (ai.delivery_method === "pickup" ? "Customer will pick up" : ""))
-            + read("Delivery instructions (not sent to Wiise)", ai.delivery_instructions));
+            + read("Read from the email", [ai.delivery_method === "pickup" ? "Customer will pick up" : "", readAddr].filter(Boolean).join(" · ")));
+
+        h += row("Work Description", '<textarea class="oi-in w" data-f="work" rows="3" maxlength="' + LIMITS.work + '" placeholder="Delivery instructions; printed in Work Description on the order"' + ro + ">" + esc(f.work || "") + "</textarea>"
+            + read("Delivery instructions read", ai.delivery_instructions || "none found"));
 
         h += '<div style="margin-top:14px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:34%;">Customer wrote</th><th>Wiise item</th><th style="width:92px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
             + f.lines.map((l, i) => {
@@ -988,7 +1010,9 @@
                 + "<br>" + r.lines.map(l => esc(l.item) + " × " + esc(l.q) + (l.unit ? " " + esc(l.unit) : "")).join(" · ")
                 + (r.assigned ? "<br>Assigned User ID: <strong>" + esc(r.assigned) + "</strong>" : "")
                 + (r.files.length ? "<br>Attached: " + r.files.map(esc).join(", ") : "")
+                + (r.work ? "<br>Work Description: " + esc(r.work) : "")
                 + (r.assignNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.assignNote) + "</div>" : "")
+                + (r.workNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.workNote) + "</div>" : "")
                 + (r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(x => esc(x.item) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + (r.fileFailed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Not attached:</strong> ' + r.fileFailed.map(x => esc(x.name) + " (" + esc(x.why) + ")").join("; ") + "</div>" : "")
                 + '<div style="margin-top:6px;">The order is Open in Wiise, not released. Check the units and prices there.' + (d.usd ? " AI reading cost about " + money(d.usd) + "." : "") + "</div></div>";
@@ -1128,6 +1152,7 @@
         dlg("<h3>Create this sales order in Wiise?</h3>"
             + "<div><strong>" + esc(c.no + " · " + c.name) + "</strong><br>External Document No. <strong>" + esc(f.extDoc) + "</strong> · Location <strong>" + esc(f.loc) + "</strong> · Requested delivery <strong>" + esc(dmy(f.date)) + "</strong><br>Deliver to: " + esc(ship)
             + "<br>" + f.lines.length + (f.lines.length === 1 ? " line" : " lines") + " · " + nAtt + (nAtt === 1 ? " attachment" : " attachments")
+            + ((f.work || "").trim() ? "<br>Work Description: " + esc(f.work.trim()) : "")
             + "<br>Assigned User ID <strong>" + (who.id ? esc(who.id) + "</strong> (you)" : "blank</strong> (your Wiise user was not found)") + "</div>"
             + (unsure ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #ffd54f;color:#6d4c00;margin-top:10px;">' + unsure + (unsure === 1 ? " line is" : " lines are") + " an AI match marked LIKELY or GUESS. Make sure you have checked " + (unsure === 1 ? "it" : "them") + ".</div>" : "")
             + '<div style="margin-top:10px;">The order is created <strong>Open</strong> under your Wiise login. It is not released and nothing is sent to the customer.</div>'
@@ -1158,9 +1183,9 @@
         ],
         items: [["DFX150", "Demo flexible duct 150 mm x 6 m", "EACH"], ["DFX200", "Demo flexible duct 200 mm x 6 m", "EACH"], ["DFX250", "Demo flexible duct 250 mm x 6 m", "EACH"], ["DGR300", "Demo ceiling grille 300 x 300", "EACH"], ["DGR600", "Demo ceiling grille 600 x 600", "EACH"], ["DTP48", "Demo duct tape 48 mm silver", "ROLL"], ["DZK4", "Demo zone kit 4 zone", "EACH"]]
             .map(x => ({ no: x[0], name: x[1], unit: x[2], blocked: false, type: "Inventory" })),
-        shipTos: { D1001: [{ code: "SITE1", name: "Northside Air Warehouse", a1: "7 Depot Court", a2: "", city: "THOMASTOWN", state: "VIC", pc: "3074" }] },
+        shipTos: { D1001: [{ code: "SITE1", name: "Northside Air Warehouse", a1: "7 Depot Court", a2: "", city: "THOMASTOWN", state: "VIC", pc: "3074" }, { code: "2", name: "Northside Air Pty Ltd", a1: "PICK UP", a2: "", city: "", state: "", pc: "" }] },
         read: d => ({ is_order: true, customer_name: "Northside Air", customer_abn: "", customer_contact: "Sam", customer_phone: "", po_number: "PO-4471", order_date: today(), delivery_date: today().slice(0, 8) + "28", delivery_date_as_written: "Required 28th",
-            delivery_method: "delivery", ship_to: /site/i.test(d.file.name) ? { name: "Northside Air Warehouse", contact: "", phone: "", address_line1: "7 Depot Ct", address_line2: "", suburb: "Thomastown", state: "VIC", postcode: "3074" }
+            delivery_method: /loose/i.test(d.file.name) ? "pickup" : "delivery", ship_to: /site/i.test(d.file.name) ? { name: "Northside Air Warehouse", contact: "", phone: "", address_line1: "7 Depot Ct", address_line2: "", suburb: "Thomastown", state: "VIC", postcode: "3074" }
                 : { name: "Riverbend Apartments", contact: "Alex", phone: "0400 000 000", address_line1: "25 Riverbend Drive", address_line2: "Lot 3", suburb: "Abbotsford", state: "VIC", postcode: "3067" },
             delivery_instructions: "Call 30 minutes before arrival.",
             lines: [{ code: "DFX150", description: "150 flex 6m", quantity: 12, unit: "ea", note: "" }, { code: "", description: "200mm flexible duct 6 metre", quantity: 8, unit: "", note: "" }, { code: "X-99", description: "Custom plenum box 450x450", quantity: 2, unit: "", note: "made to order" }],
