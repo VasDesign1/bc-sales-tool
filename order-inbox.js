@@ -33,10 +33,9 @@
    Nothing is ever retried: a repeated POST would create a second order.
    The order stays Draft/Open; it is never released.
 
-   Pre-set ship-to addresses: Wiise publishes no ship-to address list, so
-   the tab learns a customer's ship-to codes from that customer's open
-   sales documents (salesDocuments). A code never used on an open document
-   is not offered. Publishing page 300 as a web service would complete it.
+   Pre-set ship-to addresses: read from the web service "ShipToAddresses"
+   (page 300, published by Faik 2026-12-03). If it cannot be read the tab
+   falls back to the codes on that customer's open sales documents.
 
    AI: official Anthropic SDK loaded on demand, called straight from the
    browser with a key kept in THIS browser only (localStorage). Fine for a
@@ -328,6 +327,12 @@
     }
     async function loadShipTos(custNo) {
         if (demo()) return DEMO.shipTos[custNo] || [];
+        const byCode = (a, b) => String(a.code).localeCompare(String(b.code), undefined, { numeric: true });
+        // The customer's full ship-to list: page 300 published by Faik as web service "ShipToAddresses" (2026-12-03).
+        try {
+            const list = await getAll(odBase() + "/ShipToAddresses?$filter=" + encodeURIComponent("Customer_No eq '" + q(custNo) + "'"));
+            return list.map(r => ({ code: r.Code, name: r.Name || "", a1: r.Address || "", a2: r.Address_2 || "", city: r.City || "", state: r.County || "", pc: r.Post_Code || "" })).sort(byCode);
+        } catch (e) { console.warn("[Order Inbox] ship-to list not readable, using the codes on open documents:", e.message || e); }
         const rows = await getAll(odBase() + "/salesDocuments?$filter=" + encodeURIComponent("sellToCustomerNumber eq '" + q(custNo) + "'"));
         const seen = {}, out = [];
         rows.forEach(r => { if (r.shipToCode && !seen[r.shipToCode]) { seen[r.shipToCode] = 1; out.push({ code: r.shipToCode, name: r.shipToName || "", a1: r.shipToAddress || "", a2: r.shipToAddress2 || "", city: r.shipToCity || "", state: r.shipToCounty || "", pc: r.shipToPostCode || "" }); } });
