@@ -1048,7 +1048,7 @@
         S.docAsk = { so: so, doc: doc };
         robotCheck().then(() => {
             if (!S.docAsk || S.docAsk.so !== so || S.docAsk.doc !== doc) return;
-            if (ROBOT.state !== "on") { dlg("<h3>The robot is not running</h3><div>Emailing documents from Wiise is done by the Order Inbox robot on this PC. Start it with <strong>start-robot.bat</strong> in the <strong>order-inbox-robot</strong> folder, leave its window open, then click again.<br><br>The first time Chrome may ask to let this page reach a program on this PC; choose Allow.</div>"
+            if (ROBOT.state !== "on") { dlg("<h3>The robot is not running</h3><div>Emailing documents from Wiise is done by the Order Inbox robot on this PC. Start it with the <strong>Order Inbox Robot</strong> shortcut on the Desktop, wait for its status page to say Running, then click again.<br><br>The first time Chrome may ask to let this page reach a program on this PC; choose Allow.</div>"
                 + '<div class="oi-btns"><button class="btn btn-primary" data-dlg="close">OK</button></div>'); return; }
             dlg("<h3>Email the " + d[2] + " for " + esc(so) + "?</h3><div><strong>" + esc(rec.cust || "") + "</strong> · " + esc(rec.ext || "")
                 + (x && x.state === "sent" ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">Already sent ' + esc(when(x.at)) + " to " + esc(x.to || "") + ". This sends it again.</div>" : "")
