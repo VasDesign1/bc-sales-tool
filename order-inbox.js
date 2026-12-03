@@ -491,7 +491,7 @@
 
     async function processDraft(d) {
         try {
-            d.status = "reading"; d.error = "";
+            d.status = "reading"; d.error = ""; d.usdRun = 0;
             step(d, "Opening the file…");
             if (!d.mail) {
                 d.mail = readDropped(d.file.name, d.file.type, d.file.bytes);
@@ -504,7 +504,7 @@
             step(d, "The AI is reading the email" + (d.mail.atts.some(a => !a.skip && !a.unread) ? " and attachments" : "") + "…");
             let usd = 0;
             const read = demo() ? { out: DEMO.read(d), usd: 0 } : await callAi(READ_SYSTEM, pack.content, READ_SCHEMA, 16000);
-            usd += read.usd;
+            usd += read.usd; d.usdRun = usd;
             const ai = d.ai = read.out;
             ai.lines = (ai.lines || []).filter(l => (l.code || l.description));
 
@@ -526,7 +526,7 @@
                         shortlist: o.list.map(it => ({ number: it.no, description: it.name, base_unit: it.unit })) })),
                 };
                 const m = demo() ? { out: DEMO.match(ask), usd: 0 } : await callAi(MATCH_SYSTEM, [{ type: "text", text: JSON.stringify(ask, null, 1) }], MATCH_SCHEMA, 16000);
-                usd += m.usd;
+                usd += m.usd; d.usdRun = usd;
                 const mo = m.out;
                 if (mo.customer_number && cc.some(x => x.c.no === mo.customer_number)) cust = { no: mo.customer_number, conf: String(mo.customer_confidence || "low").toLowerCase(), why: mo.customer_reason || "" };
                 (mo.lines || []).forEach(r => {
@@ -551,11 +551,13 @@
             };
             await customerChanged(d, true);
             d.status = "ready"; d.step = "";
+            histRead(d, false);
         } catch (e) {
             console.warn("[Order Inbox]", e);
             d.status = "error"; d.error = (e && e.message) || String(e); d.step = "";
+            if (d.usdRun > 0) histRead(d, true);       // the AI was paid for this read even though it did not finish
         }
-        renderList();
+        renderList(); renderHist();
         if (S.open === d.id || S.open == null) { S.open = d.id; S.view = {}; renderReview(); }
     }
 
@@ -793,6 +795,7 @@
 #oiRoot #oiForm { padding: 2px 16px 16px; } #oiRoot #oiSrc { padding: 10px 14px 14px; }
 #oiRoot .oi-btn { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 #oiRoot .oi-btn:hover { background: rgba(63,81,181,.10); } #oiRoot .oi-btn.active { background: #3f51b5; border-color: #3f51b5; color: #fff; }
+#oiRoot .oi-c-ok { background: #2e7d32; color: #fff; } #oiRoot .oi-c-warn { background: #ef6c00; color: #fff; } #oiRoot .oi-c-bad { background: #c62828; color: #fff; }
 #oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
 #oiRoot .oi-x { border: 0; background: none; cursor: pointer; font-size: 16px; color: #c62828; padding: 2px 6px; }
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
@@ -871,58 +874,96 @@
     //     attachments are on the order itself in Wiise.
     // =====================================================================
     const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(HIST_STORE) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+    const histSave = all => { try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); } };
+    const histState = r => r.state || (r.so ? "created" : "read");
+    const histWho = () => (signedIn() ? currentSignInName() : "");
+    // Every AI read is a charge, so every read is a history row (Faik, 2026-12-03), whether or not an
+    // order follows. One row per dropped email: "Read again" adds its cost to the same row, and
+    // creating the order turns that row into "created".
+    function histRead(d, failed) {
+        const all = histLoad(), f = d.form, c = f ? S.ref.custByNo[f.custNo] || {} : {};
+        let rec = d.hid ? all.find(r => r.hid === d.hid) : null;
+        if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: 0, reads: 0, so: "", lines: [], failed: [], files: [], by: histWho(), demo: demo() }; all.unshift(rec); }
+        if (rec.state === "created") return;
+        rec.reads = (rec.reads || 0) + 1; rec.usd = (rec.usd || 0) + (d.usdRun || 0);
+        rec.state = failed ? "failed" : "read"; rec.error = failed ? String(d.error || "").slice(0, 300) : "";
+        rec.subject = (d.mail && d.mail.subject) || d.file.name; rec.from = (d.mail && (d.mail.fromName || d.mail.from)) || "";
+        if (f) {
+            rec.po = f.poRead; rec.custNo = f.custNo; rec.cust = c.name || ""; rec.date = f.date; rec.loc = f.loc; rec.work = f.work || "";
+            rec.lines = f.lines.map(l => ({ item: l.item || "", name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.qty, unit: "", wrote: l.src ? [l.src.code, l.src.description].filter(Boolean).join(" · ") : "" }));
+        }
+        histSave(all);
+    }
     function histAdd(d) {
         const f = d.form, r = d.result, c = S.ref.custByNo[f.custNo] || {}, st = (d.shipTos || []).find(x => x.code === f.shipCode);
-        const rec = {
-            ts: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
+        const all = histLoad();
+        let rec = d.hid ? all.find(x => x.hid === d.hid) : null;
+        if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: d.usd || 0, reads: 1 }; all.unshift(rec); }
+        Object.assign(rec, {
+            state: "created", error: "", created: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
             ship: f.shipMode === "default" ? "Customer's own address" + (addrLine(c) ? " · " + addrLine(c) : "") : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship),
             assigned: r.assigned || "", work: r.work || "",
             lines: r.lines.map(l => { const src = (f.lines.find(x => x.item === l.item) || {}).src; return { item: l.item, name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.q, unit: l.unit || "", wrote: src ? [src.code, src.description].filter(Boolean).join(" · ") : "" }; }),
             failed: r.failed.map(x => x.item + " (" + x.why + ")"), files: r.files, subject: d.mail.subject || d.file.name, from: d.mail.fromName || d.mail.from || "",
-            usd: d.usd || 0, by: signedIn() ? currentSignInName() : "", demo: !!r.demo,
-        };
-        const all = histLoad(); all.unshift(rec);
-        try { localStorage.setItem(HIST_STORE, JSON.stringify(all)); } catch (e) { toast("The history could not be saved in this browser (storage full). Export it to Excel and tell Claude."); }
+            by: histWho(), demo: !!r.demo,
+        });
+        histSave(all);
     }
     const when = ts => { try { return new Date(ts).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }); } catch (e) { return ts; } };
     const money = usd => (usd ? "US$" + usd.toFixed(usd < 0.1 ? 3 : 2) : "–");
+    const HIST_CHIP = { created: ["READ + CREATED", "oi-c-ok"], read: ["READ, NOT CREATED", "oi-c-warn"], failed: ["READ FAILED", "oi-c-bad"] };
     function histRows() {
         const t = (S.histQ || "").trim().toLowerCase(), all = histLoad();
-        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned].concat(r.lines.map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
+        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned, HIST_CHIP[histState(r)][0]].concat((r.lines || []).map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
     }
     function renderHistBody() {
         const el = $("oiHistBody"); if (!el) return;
         const rows = histRows();
         el.innerHTML = rows.length ? rows.map(r => {
-            const open = S.histOpen === r.ts;
-            return '<tr data-act="hist" data-ts="' + escA(r.ts) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + "</td><td><strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) + "</td><td>" + esc(r.ext) + "</td><td>" + esc(r.cust) + "</td><td>" + esc(r.subject)
-                + '</td><td class="num">' + r.lines.length + "</td><td>" + esc(dmy(r.date)) + '</td><td class="num">' + money(r.usd) + "</td></tr>"
-                + (open ? '<tr class="oi-histd"><td colspan="8"><div><strong>Email:</strong> ' + esc(r.subject) + (r.from ? " · from " + esc(r.from) : "") + "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + r.cust) + " · <strong>PO number read:</strong> " + esc(r.po || "none")
-                    + " · <strong>Location:</strong> " + esc(r.loc) + "<br><strong>Deliver to:</strong> " + esc(r.ship) + (r.work ? "<br><strong>Work Description:</strong> " + esc(r.work) : "") + "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") + (r.by ? " · <strong>Created by:</strong> " + esc(r.by) : "")
-                    + '</div><table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + r.lines.map(l => "<tr><td><strong>" + esc(l.item) + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>"
+            const key = r.hid || r.ts, open = S.histOpen === key, stt = histState(r), chip = HIST_CHIP[stt], lines = r.lines || [];
+            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td>' + esc(when(r.ts)) + '</td><td><span class="oi-chip ' + chip[1] + '">' + chip[0] + "</span></td><td>"
+                + (r.so ? "<strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) : "–") + "</td><td>" + esc(r.ext || "") + "</td><td>" + esc(r.cust || "") + "</td><td>" + esc(r.subject || "")
+                + '</td><td class="num">' + lines.length + "</td><td>" + esc(r.date ? dmy(r.date) : "") + '</td><td class="num">' + money(r.usd) + ((r.reads || 1) > 1 ? ' <span class="oi-note">(' + r.reads + " reads)</span>" : "") + "</td></tr>"
+                + (open ? '<tr class="oi-histd"><td colspan="9"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
+                    + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
+                    + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
+                    + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
+                    + (r.ship ? "<br><strong>Deliver to:</strong> " + esc(r.ship) : "") + (r.work ? "<br><strong>Work Description:</strong> " + esc(r.work) : "")
+                    + (stt === "created" ? "<br><strong>Assigned User ID:</strong> " + esc(r.assigned || "blank") : "") + (r.by ? " · <strong>By:</strong> " + esc(r.by) : "") + "</div>"
+                    + (lines.length ? '<table class="oi-lines" style="margin-top:8px;"><thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Customer wrote</th></tr></thead><tbody>' + lines.map(l => "<tr><td><strong>" + esc(l.item || "(not matched)") + "</strong></td><td>" + esc(l.name) + "</td><td>" + esc(l.q) + " " + esc(l.unit) + "</td><td>" + esc(l.wrote) + "</td></tr>").join("") + "</tbody></table>" : "")
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="8" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "No orders created from this tab yet.") + "</td></tr>";
+        }).join("") : '<tr><td colspan="9" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
     }
+    // Clearing the history is the owner's alone, even once other people have the tab.
+    const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
     function renderHist() {
         const el = $("oiHist"); if (!el) return;
-        const all = histLoad(), usd = all.reduce((a, r) => a + (r.usd || 0), 0);
+        const all = histLoad(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
         if (!$("oiHistBody")) {
             el.innerHTML = '<div class="panel"><div class="panel-header"><h2>History</h2><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
-                + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button></div></div>'
-                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Created</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
-                + '<div class="oi-note" style="padding:8px 4px 0;">Kept in this browser on this PC. Click a row for the details; the original email and attachments are on the order in Wiise.</div></div>';
+                + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
+                + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
+                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Kept in this browser on this PC. Click a row for the details; the original email and attachments are on the order in Wiise.</div></div>';
             $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
         }
-        $("oiHistSum").textContent = all.length + (all.length === 1 ? " order" : " orders") + (usd ? " · AI reading about US$" + usd.toFixed(2) + " in total" : "");
+        $("oiHistSum").textContent = all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
         renderHistBody();
     }
     function histExport() {
         const rows = [];
-        histRows().forEach(r => r.lines.forEach(l => rows.push({ "Created": when(r.ts), "Sales order": r.so, "External Doc. No.": r.ext, "PO number read": r.po, "Customer No.": r.custNo, "Customer": r.cust, "Location": r.loc, "Requested delivery": dmy(r.date),
-            "Deliver to": r.ship, "Assigned User ID": r.assigned, "Work Description": r.work || "", "Item": l.item, "Description": l.name, "Qty": l.q, "Unit": l.unit, "Customer wrote": l.wrote, "Email": r.subject, "From": r.from, "Attachments": (r.files || []).join(", "), "AI cost (US$, whole order)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
+        histRows().forEach(r => ((r.lines || []).length ? r.lines : [{}]).forEach(l => rows.push({ "Read": when(r.ts), "Status": HIST_CHIP[histState(r)][0], "Order created": r.created ? when(r.created) : "", "Sales order": r.so || "", "External Doc. No.": r.ext || "", "PO number read": r.po || "", "Customer No.": r.custNo || "", "Customer": r.cust || "", "Location": r.loc || "", "Requested delivery": r.date ? dmy(r.date) : "",
+            "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
         if (!rows.length) { toast("There is nothing in the history to export."); return; }
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
+    }
+    function confirmClearHist() {
+        if (!histOwner()) return;
+        const n = histLoad().length;
+        if (!n) { toast("The history is already empty."); return; }
+        dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History in this browser. It cannot be undone. Export to Excel first if you want a copy."
+            + '<br><br>The sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="histclear">Yes, clear it</button></div>');
     }
 
     // ---- left: the original ----
@@ -1124,6 +1165,7 @@
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
         else if (act === "hist") { if (e.target.closest("a")) return; S.histOpen = S.histOpen === b.dataset.ts ? null : b.dataset.ts; renderHistBody(); }
         else if (act === "histx") histExport();
+        else if (act === "histclear") confirmClearHist();
         else if (act === "open") { S.open = +b.dataset.id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); }
         else if (!d) return;
         else if (act === "view") { S.view.att = +b.dataset.i; $("oiSrc").innerHTML = sourceHtml(d); }
@@ -1170,6 +1212,7 @@
             if (aiKey() && S.pending) { const p = S.pending; S.pending = null; addFiles(p); }
         }
         else if (a === "create") { const d = cur(); if (d) createOrder(d); }
+        else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; } closeDlg(); renderHist(); }
     }
 
     // =====================================================================
