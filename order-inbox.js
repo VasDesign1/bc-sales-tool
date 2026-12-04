@@ -1187,7 +1187,10 @@
 #oiRoot .oi-opt { display: block; padding: 5px 0; font-size: 13px; cursor: pointer; }
 #oiRoot .oi-addr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 2px 22px; }
 #oiRoot .oi-addr .full { grid-column: 1 / -1; }
-#oiRoot .oi-lines { width: 100%; border-collapse: collapse; font-size: 13px; }
+#oiRoot .oi-lines { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+#oiRoot .oi-two > * { min-width: 0; }
+#oiRoot .oi-lines td, #oiRoot .oi-lines th { white-space: normal; overflow-wrap: anywhere; }
+#oiRoot .oi-lines select.oi-in { max-width: 100%; }
 #oiRoot .oi-lines th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px; border-bottom: 2px solid rgba(128,128,128,.35); background: none; color: inherit; position: static; }
 #oiRoot .oi-lines td { padding: 7px 8px; border-bottom: 1px solid rgba(128,128,128,.18); vertical-align: top; }
 #oiRoot .oi-wrote { font-size: 12px; opacity: .85; line-height: 1.4; }
@@ -1624,7 +1627,7 @@
         const nb = d.bought ? d.bought.lines.length : 0;
         h += '<div class="oi-note" style="margin-top:12px;">' + (d.boughtNote === "loading" ? "Checking what this customer bought in the last " + HIST_MONTHS + " months…" : d.boughtNote ? esc(d.boughtNote)
             : d.bought ? (nb ? "This customer's invoices for the last " + HIST_MONTHS + " months were checked: " + nb + " invoice line" + (nb === 1 ? "" : "s") + ". Matches are shown on the lines below." : "This customer has no invoices in the last " + HIST_MONTHS + " months.") : "") + "</div>";
-        h += '<div style="margin-top:6px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:34%;">Customer wrote</th><th>Wiise item</th><th style="width:92px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
+        h += '<div style="margin-top:6px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:28%;">Customer wrote</th><th>Wiise item</th><th style="width:96px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
             + f.lines.map((l, i) => {
                 const it = ref.itemByNo[l.item], K = KINDS[l.kind], k = CONF[it ? l.conf : "none"] || CONF.none, at = ' data-line="' + i + '"';
                 const wrote1 = s => (s.code ? "<strong>" + esc(s.code) + "</strong><br>" : "") + esc(s.description) + "<br>Qty " + esc(s.quantity) + (s.unit ? " " + esc(s.unit) : "") + (s.unit_price > 0 ? " · " + aud(s.unit_price) + " each" : s.line_total > 0 ? " · " + aud(s.line_total) + " total" : "") + (s.material ? "<br>Material: " + esc(s.material) : "") + (s.note ? "<br><em>" + esc(s.note) + "</em>" : "");
@@ -1640,9 +1643,9 @@
                         + (needs ? '<div class="oi-note oi-needs" style="color:#c62828;font-weight:700;">Refers to a drawing: type the real details into the description.</div>' : "")
                         + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px;">'
                         + (K.one ? "" : '<select class="oi-in"' + at + ' data-lf="unit"' + ro + ">" + NEW_UNITS.map(u => '<option' + (l.unit === u ? " selected" : "") + ">" + u + "</option>").join("") + "</select>")
-                        + '<span>Cost</span><input class="oi-in"' + at + ' data-lf="cost" inputmode="decimal" style="width:84px;" placeholder="optional" value="' + escA(l.cost) + '"' + ro + ">"
-                        + '<span>×</span><input class="oi-in"' + at + ' data-lf="mult" inputmode="decimal" style="width:54px;" value="' + escA(l.mult) + '"' + ro + ">"
-                        + '<span>= Sell</span><input class="oi-in"' + at + ' data-lf="price" inputmode="decimal" style="width:92px;" placeholder="0.00" value="' + escA(l.price) + '"' + ro + "></div>"
+                        + '<span>Cost</span><input class="oi-in"' + at + ' data-lf="cost" inputmode="decimal" style="width:74px;" placeholder="optional" value="' + escA(l.cost) + '"' + ro + ">"
+                        + '<span>×</span><input class="oi-in"' + at + ' data-lf="mult" inputmode="decimal" style="width:46px;" value="' + escA(l.mult) + '"' + ro + ">"
+                        + '<span style="white-space:nowrap;">= Sell <input class="oi-in"' + at + ' data-lf="price" inputmode="decimal" style="width:84px;" placeholder="0.00" value="' + escA(l.price) + '"' + ro + "></span></div>"
                         + '<div class="oi-note">' + (K.one ? "Cost and sell price are for the whole lot (quantity 1), ex GST." : "Cost and sell price are per " + esc((l.unit || "EACH").toLowerCase()) + ", ex GST.")
                         + (l.poPrice > 0 ? "<br>Price on the customer's order: <strong>" + (K.one && src.line_total > 0 && !(src.unit_price > 0) ? aud(l.poPrice) + " total" : aud(l.poEach) + " each" + (K.one ? " × " + esc(l.n) + " = " + aud(l.poPrice) : "")) + "</strong>" + (l.priceSrc === "po" ? " (used)" : " (not used; you typed another)") : "")
                         + (l.why ? "<br>" + esc(l.why) : "")
@@ -1659,7 +1662,7 @@
                         + (() => { const b = it && d.bought && d.bought.byItem[l.item]; return b ? "<br>Bought " + b.length + (b.length === 1 ? " time" : " times") + " in the last " + HIST_MONTHS + " months; last on " + esc(dmy(b[0].date)) + ": " + esc(b[0].qty) + " at " + aud(b[0].each) + " each" + (b[0].disc > 0 ? " (after " + esc(b[0].disc) + "% discount)" : "") : ""; })() + "</div>";
                 }
                 return "<tr><td>" + (i + 1) + '</td><td class="oi-wrote">' + wrote + "</td><td>" + cell + "</td>"
-                    + "<td>" + (K && K.one ? '<input class="oi-in w" value="1" disabled><div class="oi-note">Always 1' + (l.parts ? "" : "; the " + esc(l.n) + " off is in the description") + "</div>"
+                    + "<td>" + (K && K.one ? '<input class="oi-in w" value="1" disabled><div class="oi-note">Always 1' + (l.parts ? "" : " (" + esc(l.n) + " off is in the description)") + "</div>"
                         : '<input type="number" min="0" step="any" class="oi-in w' + (Number(l.qty) > 0 ? "" : " bad") + '" data-line="' + i + '" data-lf="qty" value="' + escA(l.qty) + '"' + ro + ">" + (K ? '<div class="oi-note">' + esc(l.unit || "EACH") + "</div>" : it && it.unit ? '<div class="oi-note">' + esc(it.unit) + "</div>" : "")) + "</td>"
                     + "<td>" + (ro ? "" : '<button class="oi-x" data-act="rmline" data-i="' + i + '" title="Remove this line">×</button>') + "</td></tr>";
             }).join("") + "</tbody></table>" + (ro ? "" : '<button class="oi-btn" data-act="addline" style="margin-top:8px;">+ Add line</button>'
