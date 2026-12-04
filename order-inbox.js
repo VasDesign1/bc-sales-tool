@@ -1413,6 +1413,9 @@
     // Anyone else signed in is refused. Change this only when Faik says so.
     const MAIL_SCOPES = ["https://graph.microsoft.com/Mail.Send"];
     const MAIL_TRIAL_ONLY = "faiko@vicair.com.au";
+    // Faik, 2026-12-04: all three documents go through the robot again (it sends from the mailbox in its own
+    // settings, picked in Wiise's From box). Set to false to bring back the no-robot Confirmation trial above.
+    const CONFIRM_VIA_ROBOT = true;
     const mailMe = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
     async function mailToken() {
         const acc = bcMsalInstance.getAllAccounts()[0];
@@ -1464,7 +1467,7 @@
         const d = DOC_LIST.find(x => x[0] === doc), rec = histLoad().find(r => r.so === so); if (!d || !rec || ROBOT.busy) return;
         const x = docState(rec, doc);
         S.docAsk = { so: so, doc: doc };
-        if (doc === "confirm") {
+        if (doc === "confirm" && !CONFIRM_VIA_ROBOT) {
             const me = demo() ? MAIL_TRIAL_ONLY : mailMe(), ok = me === MAIL_TRIAL_ONLY;
             dlg("<h3>Email the Order Confirmation for " + esc(so) + "?</h3><div><strong>" + esc(rec.cust || "") + "</strong> · " + esc(rec.ext || "")
                 + (x && x.state === "sent" ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">Already sent ' + esc(when(x.at)) + " to " + esc(x.to || "") + ". This sends it again.</div>" : "")
@@ -1483,7 +1486,7 @@
                 + '<div class="oi-btns"><button class="btn btn-primary" data-dlg="close">OK</button></div>'); return; }
             dlg("<h3>Email the " + d[2] + " for " + esc(so) + "?</h3><div><strong>" + esc(rec.cust || "") + "</strong> · " + esc(rec.ext || "")
                 + (x && x.state === "sent" ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">Already sent ' + esc(when(x.at)) + " to " + esc(x.to || "") + ". This sends it again.</div>" : "")
-                + '<div style="margin-top:10px;">' + (ROBOT.mode === "send" ? "The robot opens the order in Wiise and presses <strong>Email " + (doc === "confirm" ? "Confirmation" : d[2]) + "</strong>, then <strong>Send email</strong>, to the address set in the robot's settings on this PC."
+                + '<div style="margin-top:10px;">' + (ROBOT.mode === "send" ? "The robot opens the order in Wiise and presses <strong>Email " + (doc === "confirm" ? "Confirmation" : d[2]) + "</strong>, then <strong>Send email</strong>, from and to the addresses set in the robot's settings on this PC."
                     : "<strong>Practice mode:</strong> the robot opens the order in Wiise, fills the email in, takes a picture of it and then discards it. <strong>Nothing is sent.</strong>")
                 + (ROBOT.signedIn ? "" : '<br><strong style="color:#c62828;">The robot\'s browser is not signed in to Wiise yet.</strong> Sign in once in the robot\'s own browser window first.') + " It takes up to a minute.</div></div>"
                 + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button>' + (ROBOT.signedIn ? "" : '<button class="btn btn-ghost" data-dlg="wiiseopen">Open Wiise sign-in</button>') + '<button class="btn btn-primary" data-dlg="docsend">' + (ROBOT.mode === "send" ? "Yes, send it" : "Yes, practice run") + "</button></div>");
@@ -1495,12 +1498,12 @@
         let out;
         try {
             if (demo()) { await new Promise(r => setTimeout(r, 400)); out = { state: "practice", to: "demo@example.com", detail: "Demo: no robot was called." }; }
-            else if (doc === "confirm") out = await sendConfirmMail(so);
+            else if (doc === "confirm" && !CONFIRM_VIA_ROBOT) out = await sendConfirmMail(so);
             else {
                 const r = await fetch(ROBOT_URL + "/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ so: so, doc: doc }) });
                 out = await r.json(); if (!r.ok) out = { state: "failed", detail: out.error || ("The robot answered " + r.status) };
             }
-        } catch (e) { out = { state: "failed", detail: doc === "confirm" ? String((e && e.message) || e) : "The robot on this PC could not be reached. Is its window still open?" }; }
+        } catch (e) { out = { state: "failed", detail: doc === "confirm" && !CONFIRM_VIA_ROBOT ? String((e && e.message) || e) : "The robot on this PC could not be reached. Is its window still open?" }; }
         ROBOT.busy = null;
         const all = histLoad(), rec = all.find(r => r.so === so);
         if (rec) { rec.docs = rec.docs || {}; rec.docs[doc] = { state: out.state || "failed", at: new Date().toISOString(), to: out.to || "", detail: String(out.detail || "").slice(0, 300), by: histWho(), file: out.attachment || "" }; histSave(all); }
