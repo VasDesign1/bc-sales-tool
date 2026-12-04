@@ -1119,6 +1119,7 @@
         if (many) return;
         hideBusy();
         renderList(); renderReview(); renderHist();
+        if (d.status === "created") { const el = $("oiReview"); if (el) window.scrollTo({ top: el.offsetTop - 10, behavior: "smooth" }); }      // bring the "created" notice into view
     }
 
     // Several at once (Faik, 2026-12-03): tick the emails in the list, one confirmation, then the
@@ -1572,7 +1573,23 @@
         const read = (label, text) => text ? '<div class="oi-read"><strong>' + label + ":</strong> " + esc(text) + "</div>" : "";
         const cc = CONF[f.custConf === "picked" ? "picked" : (c ? f.custConf : "none")] || CONF.none;
 
-        let h = row("Customer", '<span class="oi-sugwrap"><input class="oi-in w' + (c ? "" : " bad") + '" data-sug="cust" autocomplete="off" placeholder="Type a customer name or number…" value="' + escA(c ? c.no + " · " + c.name : "") + '"' + ro + "></span>"
+        // Created: say so at the very top as well, with the link, and point at anything that still needs doing (Faik, 2026-12-04)
+        let top = "";
+        if (d.status === "created" && d.result) {
+            const r = d.result, todo = [];
+            if (r.failed.length) todo.push(r.failed.length + (r.failed.length === 1 ? " line was" : " lines were") + " not added");
+            if (r.lines.some(l => l.kind && l.disc > 0)) todo.push("a customer discount landed on a new SM / TD / SP / SPU line");
+            if (r.smNote) todo.push("the SM/TD dates were not set");
+            if (r.fileFailed.length) todo.push(r.fileFailed.length + (r.fileFailed.length === 1 ? " file was" : " files were") + " not attached");
+            if (r.assignNote) todo.push("Assigned User ID needs a look");
+            if (r.workNote) todo.push("the Work Description was not written");
+            top = '<div class="oi-box oi-ok" id="oiCreatedTop" style="margin:0 0 14px;font-size:14px;"><strong style="font-size:16px;">Sales order ' + esc(r.number) + " has been created in Wiise.</strong> "
+                + (r.demo ? "(demo only, nothing sent to Wiise)" : wiiseDocLinkHtml("Sales Order", r.number).replace("font-size:11px; opacity:0.7;", "font-size:15px; font-weight:700;"))
+                + "<br>" + esc((c ? c.no + " · " + c.name : f.custNo) + " · External Document No. " + f.extDoc + " · " + r.lines.length + (r.lines.length === 1 ? " line" : " lines"))
+                + (r.newItems && r.newItems.length ? "<br>New items created: " + r.newItems.map(x => "<strong>" + esc(x.no) + "</strong>").join(", ") : "") + "</div>"
+                + (todo.length ? '<div class="oi-box oi-warn" style="margin:0 0 14px;"><strong>Still to do on this order:</strong> ' + esc(todo.join("; ")) + ". The details are at the bottom.</div>" : "");
+        }
+        let h = top + row("Customer", '<span class="oi-sugwrap"><input class="oi-in w' + (c ? "" : " bad") + '" data-sug="cust" autocomplete="off" placeholder="Type a customer name or number…" value="' + escA(c ? c.no + " · " + c.name : "") + '"' + ro + "></span>"
             + '<div class="oi-note"><span class="oi-chip ' + cc[1] + '">' + cc[0] + "</span> " + esc(c ? (f.custWhy || "") : "No customer matched; choose one.") + (c && c.blocked ? ' <strong style="color:#c62828;">Blocked in Wiise.</strong>' : "") + "</div>"
             + read("Read from the email", [ai.customer_name, ai.customer_abn ? "ABN " + ai.customer_abn : "", ai.customer_contact].filter(Boolean).join(" · ")));
 
