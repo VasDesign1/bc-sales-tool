@@ -482,15 +482,21 @@
     function ruleShortlist(line, list, swaps, text) {
         const out = [], has = it => out.includes(it);
         list.forEach(it => { if (!has(it)) out.push(it); const hit = swaps.length ? swapItem(it.no, swaps) : null; if (hit && !has(hit.it) && !list.includes(hit.it)) out.push(hit.it); });
+        // Sizes on the line, inches also as millimetres: 6" downjets has to find DV6 "150mm Down Vent Diffuser".
         const toks = Array.from(new Set(String(text || "").match(/\b[A-Z][A-Z0-9]{1,7}\b/g) || []));
-        const nums = itemWords((line.code || "") + " " + (line.description || "")).filter(w => /^\d{2,}/.test(w));
+        const wrote = (line.code || "") + " " + (line.description || "");
+        const nums = Array.from(new Set(itemWords(wrote).filter(w => /^\d/.test(w)).concat(inchMm(wrote))));
         if (toks.length && nums.length) {
-            let n = 0;
+            const best = [], good = [];
             S.ref.items.forEach((it, i) => {
-                if (n >= 15 || it.blocked || ONE_OFF.test(it.no) || has(it)) return;
-                const no = it.no.toUpperCase();
-                if (toks.some(t => no.startsWith(t)) && nums.some(x => S.ref.tokens[i].has(x) || no.includes(x))) { out.push(it); n++; }
+                if (it.blocked || ONE_OFF.test(it.no) || has(it)) return;
+                const no = it.no.toUpperCase(), t = toks.filter(x => no.startsWith(x)).sort((a, b) => b.length - a.length)[0];
+                if (!t) return;
+                const rest = (/^[^0-9]*(\d+)/.exec(no.slice(t.length)) || [])[1] || "";       // DV6 -> "6", AVM300 -> "300"
+                if ((rest && nums.includes(rest)) || no === t) best.push(it);                      // the size is in the item number
+                else if (nums.some(x => x.length >= 2 && S.ref.tokens[i].has(x))) good.push(it);  // the size is in the description
             });
+            best.concat(good).slice(0, 30).forEach(it => out.push(it));
         }
         return out;
     }
@@ -603,6 +609,8 @@
     const ITEM_STEM = { starter: "start", starting: "start", starters: "start" };
     const itemStem = w => { if (ITEM_STEM[w]) return ITEM_STEM[w]; if (/^[a-z]+$/.test(w) && w.length > 3) { if (/(xes|ches|shes|sses)$/.test(w)) return w.slice(0, -2); if (/[^s]s$/.test(w)) return w.slice(0, -1); } return w; };
     const itemWords = s => { let t = String(s || "").toLowerCase(); ITEM_ABBR.forEach(a => { t = t.replace(a[0], a[1]); }); return words(t.replace(/(\d{2,})\.(?=\d{2,})/g, "$1 ")).map(itemStem); };
+    // Sizes written in inches, as the millimetre size Wiise uses: 6" -> 150, 8" -> 200, 12" -> 300.
+    const inchMm = s => { const out = []; String(s || "").replace(/(\d+(?:\.\d+)?)\s*(?:"|”|“|″|''|inch(?:es)?\b)/gi, (m, n) => { const mm = Math.round(parseFloat(n) * 25.4 / 25) * 25; if (mm >= 50 && mm <= 1500) out.push(String(mm)); return m; }); return out; };
     const NAME_NOISE = new Set(["pty", "ltd", "limited", "p", "l", "the", "and", "co", "company", "group", "australia", "aust", "vic", "t", "a", "as", "trading", "services", "service"]);
     const nameTokens = s => words(s).filter(w => !NAME_NOISE.has(w));
     const FREE_MAIL = /^(gmail|outlook|hotmail|live|yahoo|icloud|bigpond|optusnet|me|msn|tpg|iinet|internode|westnet|ozemail|aol)\./i;
@@ -663,6 +671,7 @@
         // A code inside the wording is not proof: "Cushion box 450 x 450 (CDTBARAL)" is a box to suit that diffuser,
         // not the diffuser. It goes first on the shortlist and the AI decides.
         const want = new Set(itemWords(line.code + " " + line.description)); if (code) want.add(code.toLowerCase());
+        inchMm(line.description).forEach(mm => want.add(mm));       // 6" is 150 mm in Wiise's descriptions
         const scored = [];
         ref.items.forEach((it, i) => {
             if (it.blocked || ONE_OFF.test(it.no)) return;
@@ -2210,5 +2219,5 @@
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
-    window.orderInbox = { memLoad: memLoad, memMerge: memMerge, applyMemory: applyMemory, earlierLike: earlierLike, loadBought: loadBought, kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
+    window.orderInbox = { ruleShortlist: ruleShortlist, inchMm: inchMm, memLoad: memLoad, memMerge: memMerge, applyMemory: applyMemory, earlierLike: earlierLike, loadBought: loadBought, kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
 })();
