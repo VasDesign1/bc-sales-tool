@@ -997,12 +997,17 @@
         return no;
     }
 
-    async function wiiseCreateSO(d, say) {
+    async function wiiseCreateSO(d, tell) {
         const f = d.form, ref = S.ref;
         const files = d.mail.atts.filter((a, i) => f.attach[i]).map(a => ({ name: a.name, bytes: a.bytes }));
         if (f.attachEmail && !d.mail.loose) files.push({ name: d.file.name, bytes: d.file.bytes });
+        // Progress for the loading card: every step announced through say() moves the bar one notch.
+        const steps = 2 + (f.shipMode === "code" || f.shipMode === "custom" ? 1 : 0) + ((f.work || "").trim() ? 1 : 0) + f.lines.length + f.lines.filter(l => l.kind && !l.madeNo).length
+            + (f.lines.some(l => KINDS[l.kind] && KINDS[l.kind].one) ? 1 : 0) + files.length;
+        let stepNo = 0;
+        const say = text => { tell(text, Math.min(0.97, stepNo / steps)); stepNo++; };
         if (demo()) {      // localhost preview: pretend, so the screens can be tried
-            await new Promise(r => setTimeout(r, 500));
+            for (const t of ["Creating the order…", "Setting branch " + f.loc + "…", "Adding the lines…", "Attaching the files…"]) { tell(t, stepNo++ / 4); await new Promise(r => setTimeout(r, 350)); }
             f.lines.forEach((l, i) => { if (l.kind) l.madeNo = l.kind + "-DEMO-" + (i + 1); });
             return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.madeNo || l.item, q: Number(l.qty), unit: l.kind ? l.unit : (ref.itemByNo[l.item] || {}).unit, kind: l.kind || "", price: l.kind ? nz(l.price) : 0, disc: 0 })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "", work: (f.work || "").trim(), workNote: "",
                 newItems: f.lines.filter(l => l.kind).map(l => ({ no: l.madeNo, kind: l.kind, desc: l.desc })), smNote: "" };
@@ -1107,7 +1112,8 @@
         showBusy(many || "Creating the sales order in Wiise", "Starting…");
         d.createError = "";
         try {
-            d.result = await wiiseCreateSO(d, text => { if (typeof setBusyDetail === "function") setBusyDetail(text); });
+            d.result = await wiiseCreateSO(d, (text, frac) => { if (typeof setBusyDetail === "function") setBusyDetail(text); if (typeof setBusyProgress === "function") setBusyProgress(frac); });
+            if (typeof finishBusy === "function") { setBusyDetail("Sales order " + d.result.number + " created."); await finishBusy(); }
             d.status = "created";
             histAdd(d);
             try { memRecord(d); } catch (e) { console.warn("[Order Inbox] choices not remembered:", e); }
@@ -1495,15 +1501,37 @@
     async function sendDoc(so, doc) {
         closeDlg(); if (ROBOT.busy) return;
         ROBOT.busy = so + "|" + doc; renderHist(); renderReview();
+        // Loading card with the robot's own progress (Faik, 2026-12-04): the robot says where it is up to
+        // on /status while it works, and the card follows it.
+        const card = typeof showBusy === "function" && typeof setBusyProgress === "function";
+        const nmBusy = DOC_LIST.find(x => x[0] === doc)[2];
+        if (card) showBusy("Emailing the " + nmBusy + " for " + so, "Asking the robot on this PC…");
+        let watching = true;
+        const watch = async () => {
+            while (watching) {
+                await new Promise(r => setTimeout(r, 700));
+                if (!watching || demo()) continue;
+                try {
+                    const j = await (await fetch(ROBOT_URL + "/status", { cache: "no-store" })).json();
+                    if (watching && j.busy && j.step) { setBusyDetail(j.step); setBusyProgress(Number(j.frac) || 0); }
+                } catch (e) { }
+            }
+        };
+        if (card) watch();
         let out;
         try {
-            if (demo()) { await new Promise(r => setTimeout(r, 400)); out = { state: "practice", to: "demo@example.com", detail: "Demo: no robot was called." }; }
+            if (demo()) { for (const s of [["Opening " + so + " in Wiise…", 0.1], ["Wiise is preparing the " + nmBusy + " PDF…", 0.4], ["Filling in who it goes to…", 0.7], ["Practice run: discarding the email…", 0.9]]) { if (card) { setBusyDetail(s[0]); setBusyProgress(s[1]); } await new Promise(r => setTimeout(r, 450)); } out = { state: "practice", to: "demo@example.com", detail: "Demo: no robot was called." }; }
             else if (doc === "confirm" && !CONFIRM_VIA_ROBOT) out = await sendConfirmMail(so);
             else {
                 const r = await fetch(ROBOT_URL + "/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ so: so, doc: doc }) });
                 out = await r.json(); if (!r.ok) out = { state: "failed", detail: out.error || ("The robot answered " + r.status) };
             }
         } catch (e) { out = { state: "failed", detail: doc === "confirm" && !CONFIRM_VIA_ROBOT ? String((e && e.message) || e) : "The robot on this PC could not be reached. Is its window still open?" }; }
+        watching = false;
+        if (card) {
+            if (out.state === "sent" || out.state === "practice") { setBusyDetail(out.state === "sent" ? "Sent to " + (out.to || "") + "." : "Practice run finished. Nothing was sent."); await finishBusy(); }
+            hideBusy();
+        }
         ROBOT.busy = null;
         const all = histLoad(), rec = all.find(r => r.so === so);
         if (rec) { rec.docs = rec.docs || {}; rec.docs[doc] = { state: out.state || "failed", at: new Date().toISOString(), to: out.to || "", detail: String(out.detail || "").slice(0, 300), by: histWho(), file: out.attachment || "" }; histSave(all); }
