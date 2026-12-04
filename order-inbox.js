@@ -320,6 +320,7 @@
     const ONE_OFF = /^(SM|TD|SPU|SP)Q{0,2}\d/;       // earlier one-off items made for other jobs: never offered as a match
     const NEW_UNITS = ["EACH", "METRE", "BOX", "PACK", "ROLL"];
     const DESC_MAX = 100, DESC2_MAX = 50;
+    const NO_ACCOUNT_CUSTOMER = "2420";      // orders from someone with no account with us go on this customer (Faik, 2026-12-04)
     const nz = v => { const n = parseFloat(String(v == null ? "" : v).replace(/[$,\s]/g, "")); return isFinite(n) ? n : 0; };
     const aud = n => "$" + Number(n).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     // Description (100) then Description 2 (50); what does not fit is cut and the checker is told.
@@ -702,6 +703,11 @@
                 });
             }
             d.usd = usd;
+            // Nobody matched: the sender has no account with us, so the order goes on the no-account customer.
+            if (!cust.no && S.ref.custByNo[NO_ACCOUNT_CUSTOMER] && !S.ref.custByNo[NO_ACCOUNT_CUSTOMER].blocked) {
+                cust = { no: NO_ACCOUNT_CUSTOMER, conf: "rule", why: "No account found for " + (ai.customer_name || d.mail.fromName || d.mail.from || "this sender") + ", so account " + NO_ACCOUNT_CUSTOMER + " is used. Change it if they do have an account." };
+                d.notes.push("No customer account matched " + (ai.customer_name ? "\"" + ai.customer_name + "\"" : "the sender") + "; account " + NO_ACCOUNT_CUSTOMER + " was used.");
+            }
 
             const st = ai.ship_to || {};
             d.form = {
@@ -1427,7 +1433,7 @@
     }
 
     // ---- right: the draft order ----
-    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], none: ["NO MATCH", "oi-r"] };
+    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], rule: ["NO ACCOUNT", "oi-a"], none: ["NO MATCH", "oi-r"] };
     const addrLine = a => [a.name, a.a1, a.a2, [a.city, a.state, a.pc].filter(Boolean).join(" ")].filter(Boolean).join(", ");
     function formHtml(d) {
         const f = d.form, ref = S.ref, ai = d.ai, c = ref.custByNo[f.custNo], ro = d.status === "created" ? " disabled" : "";
