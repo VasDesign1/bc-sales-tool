@@ -301,6 +301,84 @@
     }
     const errText = (status, body) => { let m = ""; try { const j = JSON.parse(body); m = (j.error && j.error.message) || ""; } catch (e) {} return (m || body || "").replace(/\s*CorrelationId:.*$/i, "").slice(0, 280) || ("Wiise answered " + status); };
 
+    // ---- New one-off items: SM, TD, SP, SPU (Faik's rules, 2026-12-04) ----
+    // SM  = sheet metal made to order (galvanised: cappings, cushion boxes, ductwork, flashings).
+    // TD  = lightweight duct made to order (PIR, PUB, poly panel, ALP, Koolduct, foam).
+    // SP  = special purchase: bought-in products that are not stock (usually grilles; fans too).
+    // SPU = units only (A/C and evaporative units).
+    // SM and TD always go on the order with quantity 1 and the count inside the description
+    // ("5 off 345x345x125 C/Box"); SP and SPU carry the real quantity. Always a new item, never
+    // an earlier one-off. The card settings below are what Wiise's own templates give (read from
+    // SM0001412, TD0000238, SP0002584, SPU0000819 and proven with test items the same day).
+    const KIND_COMMON = { VAT_Prod_Posting_Group: "GST10", Inventory_Posting_Group: "STOCK", Price_Profit_Calculation: "Price=Cost+Profit", Reserve: "Optional", Costing_Method: "FIFO", Flushing_Method: "Manual" };
+    const KINDS = {
+        SM: { label: "New SM · sheet metal", series: "SM", mult: 1.5, one: true, setup: { Item_Category_Code: "SHEET-10", Gen_Prod_Posting_Group: "SHEET", Item_Disc_Group: "SHEET-10", Profit_Percent: 40, Replenishment_System: "Assembly", Assembly_Policy: "Assemble-to-Order" } },
+        TD: { label: "New TD · lightweight duct", series: "TD", mult: 1.5, one: true, setup: { Item_Category_Code: "THDUCT-04", Gen_Prod_Posting_Group: "THDUCT", Item_Disc_Group: "THDUCT-04", Profit_Percent: 40, Replenishment_System: "Assembly", Assembly_Policy: "Assemble-to-Order" } },
+        SP: { label: "New SP · special purchase", series: "SP", mult: 1.5, one: false, setup: { Item_Category_Code: "SPECIALS", Gen_Prod_Posting_Group: "STOCK", Item_Disc_Group: "SPECIALS", Profit_Percent: 0, Replenishment_System: "Purchase", Assembly_Policy: "Assemble-to-Stock" } },
+        SPU: { label: "New SPU · unit", series: "SPU", mult: 1.1, one: false, setup: { Item_Category_Code: "SPECIALS", Gen_Prod_Posting_Group: "STOCK", Item_Disc_Group: "SP-UNITS", Profit_Percent: 10, Replenishment_System: "Purchase", Assembly_Policy: "Assemble-to-Stock", Reordering_Policy: "Order", Item_Tracking_Code: "SERIAL" } },
+    };
+    const ONE_OFF = /^(SM|TD|SPU|SP)Q{0,2}\d/;       // earlier one-off items made for other jobs: never offered as a match
+    const NEW_UNITS = ["EACH", "METRE", "BOX", "PACK", "ROLL"];
+    const DESC_MAX = 100, DESC2_MAX = 50;
+    const nz = v => { const n = parseFloat(String(v == null ? "" : v).replace(/[$,\s]/g, "")); return isFinite(n) ? n : 0; };
+    const aud = n => "$" + Number(n).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    // Description (100) then Description 2 (50); what does not fit is cut and the checker is told.
+    function fitDesc(a, b) {
+        a = String(a || "").replace(/\s+/g, " ").trim(); b = String(b || "").replace(/\s+/g, " ").trim();
+        let cut = false;
+        if (a.length > DESC_MAX) { const i = a.lastIndexOf(" ", DESC_MAX), head = a.slice(0, i > 40 ? i : DESC_MAX); b = (a.slice(head.length).trim() + (b ? " " + b : "")).trim(); a = head; }
+        if (b.length > DESC2_MAX) { b = b.slice(0, DESC2_MAX); cut = true; }
+        return { a: a, b: b, cut: cut };
+    }
+    // Sell price follows cost x multiplier unless the customer's order states a price or one was typed.
+    function recalcPrice(l) {
+        if (l.priceSrc === "po" || l.priceSrc === "typed") return;
+        const cost = nz(l.cost), m = nz(l.mult);
+        l.price = cost > 0 && m > 0 ? (cost * m).toFixed(2) : ""; l.priceSrc = l.price ? "calc" : "";
+    }
+    // A line becomes a stock item ("") or a new SM / TD / SP / SPU item.
+    function setKind(l, kind) {
+        const src = l.src || {};
+        if (l.n == null) l.n = src.quantity > 0 ? src.quantity : (Number(l.qty) > 0 ? Number(l.qty) : 1);
+        l.kind = KINDS[kind] ? kind : "";
+        const K = KINDS[l.kind];
+        if (!K) { l.qty = l.n; return; }
+        if (!l.touched && !l.parts) {
+            const base = String(l.aiDesc || src.description || "").replace(/^\s*\d+\s*(x|off|no\.?|pcs?)\s+/i, "");
+            const ft = fitDesc(K.one ? l.n + " off " + base : base, l.aiDesc2 || src.material || "");
+            l.desc = ft.a; l.desc2 = ft.b; l.cut = ft.cut;
+        }
+        l.qty = K.one ? 1 : l.n;
+        if (!l.multTouched) l.mult = String(l.kind === "SP" && /filter/i.test(l.desc + " " + (src.description || "")) ? 2 : K.mult);
+        if (!l.unit || K.one) l.unit = "EACH";
+        if (!K.one && !l.unitTouched) { const u = String(src.unit || "").toLowerCase(); l.unit = /^(m|mtr|metres?|meters?|lm)$/.test(u) ? "METRE" : /^box/.test(u) ? "BOX" : /^roll/.test(u) ? "ROLL" : /^pack/.test(u) ? "PACK" : "EACH"; }
+        if (l.priceSrc !== "typed" && !l.parts) {
+            const each = src.unit_price > 0 ? src.unit_price : (src.line_total > 0 ? src.line_total / l.n : 0);
+            const po = K.one ? (src.line_total > 0 ? src.line_total : each * l.n) : each;
+            l.poEach = each; l.poPrice = po;
+            if (po > 0) { l.price = po.toFixed(2); l.priceSrc = "po"; } else { l.priceSrc = ""; recalcPrice(l); }
+        }
+    }
+    // Several SM (or TD) lines made into one item, and back again; the checker chooses on the spot.
+    function combineLines(f, kind) {
+        const idx = f.lines.map((l, i) => (l.kind === kind && !l.parts ? i : -1)).filter(i => i >= 0);
+        if (idx.length < 2) return;
+        const parts = idx.map(i => f.lines[i]);
+        const sum = k => (parts.some(p => nz(p[k]) > 0) ? parts.reduce((a, p) => a + nz(p[k]), 0).toFixed(2) : "");
+        const ft = fitDesc(parts.map(p => (p.desc || "").trim()).filter(Boolean).join("; "), parts.map(p => (p.desc2 || "").trim()).filter(Boolean).join("; "));
+        const allPriced = parts.every(p => nz(p.price) > 0);
+        const m = { src: null, parts: parts, kind: kind, item: "", qty: 1, n: 1, conf: "picked", why: "", desc: ft.a, desc2: ft.b, cut: ft.cut || ft.a.length + ft.b.length < parts.reduce((a, p) => a + (p.desc || "").trim().length, 0),
+            cost: sum("cost"), mult: parts[0].mult, multTouched: true, price: allPriced ? sum("price") : "", priceSrc: allPriced ? "typed" : "", unit: "EACH", stock: "", touched: false,
+            drawing: parts.some(p => p.drawing && !p.touched), poPrice: 0 };
+        if (!m.price) recalcPrice(m);
+        f.lines.splice(idx[0], 1, m);
+        f.lines = f.lines.filter(l => parts.indexOf(l) < 0);
+    }
+    function splitLine(f, i) { const l = f.lines[i]; if (l && l.parts) f.lines.splice.apply(f.lines, [i, 1].concat(l.parts)); }
+    const lineWrote = l => (l.src ? [l.src.code, l.src.description].filter(Boolean).join(" · ") : l.parts ? l.parts.map(lineWrote).filter(Boolean).join("; ") : "");
+    // The SM/TD dates on the order are date-times at Melbourne midnight (seen on existing orders).
+    const melbMidnight = ymd => { const u = new Date(ymd + "T00:00:00Z"), loc = new Date(u.toLocaleString("en-US", { timeZone: "Australia/Melbourne" })), utc = new Date(u.toLocaleString("en-US", { timeZone: "UTC" })); return new Date(u.getTime() - (loc - utc)).toISOString().replace(".000Z", "Z"); };
+
     const normCode = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const words = s => String(s || "").toLowerCase().replace(/(\d)\s*(mm|m|kw|l)\b/g, "$1 $2").match(/[a-z]+|\d+(?:\.\d+)?/g) || [];
     // Item wording. Customers and Wiise say the same thing in different forms ("Starter Collars" is
@@ -372,7 +450,7 @@
         const want = new Set(itemWords(line.code + " " + line.description)); if (code) want.add(code.toLowerCase());
         const scored = [];
         ref.items.forEach((it, i) => {
-            if (it.blocked) return;
+            if (it.blocked || ONE_OFF.test(it.no)) return;
             let s = 0;
             want.forEach(w => { if (ref.tokens[i].has(w)) s += Math.log(1 + N / ref.df[w]); });
             if (code && code.length >= 4) { const n = normCode(it.no); if (n.startsWith(code) || code.startsWith(n)) s += 12; else if (n.includes(code) || code.includes(n)) s += 6; }
@@ -435,8 +513,8 @@
             ship_to: { type: "object", additionalProperties: false, required: ["name", "contact", "phone", "address_line1", "address_line2", "suburb", "state", "postcode"],
                 properties: { name: STR, contact: STR, phone: STR, address_line1: STR, address_line2: STR, suburb: STR, state: STR, postcode: STR } },
             delivery_instructions: STR,
-            lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["code", "description", "quantity", "unit", "note"],
-                properties: { code: STR, description: STR, quantity: { type: "number" }, unit: STR, note: STR } } },
+            lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["code", "description", "quantity", "unit", "unit_price", "line_total", "material", "note"],
+                properties: { code: STR, description: STR, quantity: { type: "number" }, unit: STR, unit_price: { type: "number" }, line_total: { type: "number" }, material: STR, note: STR } } },
             warnings: { type: "array", items: STR },
         },
     };
@@ -444,8 +522,9 @@
         type: "object", additionalProperties: false, required: ["customer_number", "customer_confidence", "customer_reason", "lines"],
         properties: {
             customer_number: STR, customer_confidence: { type: "string", enum: ["high", "medium", "low", "none"] }, customer_reason: STR,
-            lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["index", "item_number", "confidence", "reason"],
-                properties: { index: { type: "integer" }, item_number: STR, confidence: { type: "string", enum: ["high", "medium", "low", "none"] }, reason: STR } } },
+            lines: { type: "array", items: { type: "object", additionalProperties: false, required: ["index", "kind", "item_number", "confidence", "reason", "new_description", "new_description_2", "needs_details"],
+                properties: { index: { type: "integer" }, kind: { type: "string", enum: ["stock", "SM", "TD", "SP", "SPU"] }, item_number: STR, confidence: { type: "string", enum: ["high", "medium", "low", "none"] }, reason: STR,
+                    new_description: STR, new_description_2: STR, needs_details: { type: "boolean" } } } },
         },
     };
     const READ_SYSTEM = [
@@ -458,7 +537,7 @@
         "- delivery_method: \"pickup\" when the customer says they will collect, \"delivery\" when goods are to be delivered, otherwise \"unknown\".",
         "- ship_to: where the goods are to be delivered (\"deliver to\", \"ship to\", \"site address\", \"delivery address\"). This is often a job site and often differs from the customer's office or billing address; do not use the billing address or Vic Air's address unless the document says to deliver there. Put the site or receiving business name in name, the street address in address_line1 (unit / level / lot in address_line2 if it is written separately), then suburb, state and postcode. contact and phone are the on-site contact if given.",
         "- delivery_instructions: anything about how or when to deliver (site hours, call ahead, crane truck, job name) in the customer's words, kept short.",
-        "- lines: one entry per ordered product, in the order written. code is the product code exactly as written (empty if none); description is the wording exactly as written; quantity is the number ordered; unit is the unit as written (each, box, length, m, roll ...), empty if not stated. Leave out freight, totals, prices and blank rows. Use note for anything a person should see about that line (colour, a size written by hand, \"or equivalent\").",
+        "- lines: one entry per ordered product, in the order written. code is the product code exactly as written (empty if none); description is the wording exactly as written; quantity is the number ordered; unit is the unit as written (each, box, length, m, roll ...), empty if not stated. unit_price is the price per unit excluding GST when the document prints one for that line, otherwise 0; line_total is the line's total excluding GST when printed, otherwise 0 (never invent or work out a price). material is the material when the customer names one (galvanised, zinc, PIR, foam, poly panel ...), otherwise empty. When rows sit under a heading (\"Starter Collars\" then \"200mm\"), put the heading into each row's description. Leave out freight, order totals and blank rows. Use note for anything a person should see about that line (colour, a size written by hand, \"or equivalent\").",
         "- warnings: short plain sentences for anything the checker should look at: a page that was hard to read, numbers that disagree between the email and the attachment, two different delivery addresses, a revised order replacing an earlier one, lines you could not read.",
         "- is_order: false when this is not an order to supply goods (a quote request, a remittance, a general question); still fill in whatever is there.",
         "",
@@ -472,6 +551,10 @@
         "Lines: for each order line you are given what the customer wrote and a shortlist of Wiise items (number, description, base unit). Choose the item that is the same product: same type, same size and dimensions, same rating or colour where stated. Customers often write sizes and descriptions in their own words, or their own part numbers. Return an empty item_number with confidence \"none\" when the shortlist does not contain the product; a made-to-order sheet-metal fabrication normally has no stock item. Only ever return an item number that appears in that line's shortlist.",
         "",
         "Trade wording: a \"starter collar\" is a \"starting collar\" (Wiise also writes S/Collar or S/C); a plain one has no damper, so do not choose a collar with a damper unless the customer asks for a damper. \"Soft duct\" is flexible duct. \"Egg grate\" is an eggcrate grille. Sizes written 450 x 450 appear in Wiise as 450.450. When the customer's wording mentions another product's code (for example \"cushion box to suit CDTBARAL\"), that code says what the ordered product must fit; it is not the ordered product. When a colour or finish is stated and no shortlist item has it, say so in the reason and use \"low\" or \"none\".",
+        "",
+        "kind: say what each line is. \"stock\" = a shortlist item is the same product, same type and exactly the same size; return its number in item_number. Every other line is a product that does not exist in Wiise yet and will be created as a new one-off item; kind then says which sort. \"SM\" = made to order by the sheet-metal team from galvanised steel or other sheet metal: cappings, cushion boxes, plenum boxes, ductwork, transitions, droppers, flashings, trays, blanking plates, anything made \"to suit\" another product; SM is the default for a fabrication when no lightweight material is named. \"TD\" = the same kind of fabrication in lightweight duct board: PIR, PUB, poly panel, ALP, Koolduct, foam, \"TD\", \"lightweight\". \"SP\" = a bought-in product that is not stocked: usually grilles, diffusers, registers and louvres in non-stock sizes, filters, fans, parts. \"SPU\" = only air-conditioning units and evaporative cooling units (split, ducted, cassette, indoor or outdoor units); a fan is SP, never SPU. For a non-stock kind, item_number may carry the nearest stock item when one is very close in type and size, as an alternative for the checker; otherwise leave it empty. confidence then rates how sure the kind is.",
+        "",
+        "new_description (non-stock kinds only, empty for stock): what has to be made or bought, in the customer's own words tidied up, WITHOUT the quantity, at most 85 characters. Keep every size and the material when stated. Shorten words sensibly when space is short (C/Box for cushion box, S/Collar, Galv, Ins., R/A, S/A). new_description_2: a second line for what does not fit or is secondary (material, finish, colour, \"to suit CDTBARAL\"), at most 50 characters, otherwise empty. needs_details: true when the product cannot be made or bought from the wording alone because it points to a drawing, sketch, photo, attachment or an \"as per ...\" reference without full sizes; the checker then has to type the details.",
         "",
         "confidence: \"high\" = clearly the same record; \"medium\" = very likely but a detail is unstated or slightly different; \"low\" = best available guess. reason: one short phrase a checker can verify at a glance (for example \"same code\", \"150 mm x 6 m R1.0 flex, size and rating match\", \"size not stated, smallest size chosen\").",
     ].join("\n");
@@ -588,12 +671,12 @@
 
             step(d, "Matching the customer and the items…");
             const cc = customerCandidates(ai, d.mail);
-            const lines = ai.lines.map(l => ({ src: l, item: "", qty: l.quantity > 0 ? l.quantity : "", conf: "none", why: "" }));
+            const lines = ai.lines.map(l => ({ src: l, item: "", qty: l.quantity > 0 ? l.quantity : "", conf: "none", why: "", kind: "", desc: "", desc2: "", cost: "", mult: "", price: "", priceSrc: "", unit: "EACH", stock: "", drawing: false, touched: false }));
             const open = [];
             lines.forEach((ln, i) => {
                 const c = itemCandidates(ln.src);
                 if (c.exact) { ln.item = c.exact.no; ln.conf = "exact"; ln.why = c.how === "code" ? "same code" : "code found in the description"; }
-                else if (c.list.length) open.push({ i: i, list: c.list });
+                else open.push({ i: i, list: c.list });
             });
             let cust = { no: "", conf: "none", why: "" };
             if (cc.length || open.length) {
@@ -609,9 +692,13 @@
                 if (mo.customer_number && cc.some(x => x.c.no === mo.customer_number)) cust = { no: mo.customer_number, conf: String(mo.customer_confidence || "low").toLowerCase(), why: mo.customer_reason || "" };
                 (mo.lines || []).forEach(r => {
                     const o = open.find(x => x.i === r.index);
-                    if (!o || !r.item_number) return;
-                    const it = o.list.find(x => x.no === r.item_number);     // never accept a number that was not on the shortlist
-                    if (it) { lines[r.index].item = it.no; lines[r.index].conf = String(r.confidence || "low").toLowerCase(); lines[r.index].why = r.reason || ""; }
+                    if (!o) return;
+                    const ln = lines[r.index], it = r.item_number ? o.list.find(x => x.no === r.item_number) : null;     // never accept a number that was not on the shortlist
+                    if (!KINDS[r.kind]) { if (it) { ln.item = it.no; ln.conf = String(r.confidence || "low").toLowerCase(); ln.why = r.reason || ""; } return; }
+                    // not a stock item: a new SM / TD / SP / SPU item, with the near stock item (if any) kept as an alternative
+                    ln.conf = String(r.confidence || "low").toLowerCase(); ln.why = r.reason || "";
+                    ln.aiDesc = r.new_description || ""; ln.aiDesc2 = r.new_description_2 || ""; ln.drawing = !!r.needs_details; ln.stock = it ? it.no : "";
+                    setKind(ln, r.kind);
                 });
             }
             d.usd = usd;
@@ -622,6 +709,7 @@
                 work: String(ai.delivery_instructions || "").slice(0, LIMITS.work), poRead: ai.po_number || "", extDoc: TEST_MODE ? TEST_PREFIX + (await nextTestNo()) : (ai.po_number || "").slice(0, LIMITS.extDoc),
                 loc: BRANCHES[0],
                 date: /^\d{4}-\d{2}-\d{2}$/.test(ai.delivery_date || "") ? ai.delivery_date : "",
+                smProd: "", smReq: /^\d{4}-\d{2}-\d{2}$/.test(ai.delivery_date || "") ? ai.delivery_date : "",
                 shipMode: "", shipCode: "",
                 ship: { name: st.name || "", contact: st.contact || "", phone: st.phone || "", a1: st.address_line1 || "", a2: st.address_line2 || "", city: (st.suburb || "").toUpperCase(), state: (st.state || "").toUpperCase(), pc: st.postcode || "" },
                 lines: lines,
@@ -693,11 +781,21 @@
         if (f.shipMode === "custom" && (!f.ship.name.trim() || !f.ship.a1.trim())) out.push("A custom delivery address needs at least a name and a street address.");
         if (!f.lines.length) out.push("There are no lines.");
         f.lines.forEach((l, i) => {
-            const it = ref.itemByNo[l.item];
-            if (!it) out.push("Line " + (i + 1) + ": choose the Wiise item (or remove the line).");
-            else if (it.blocked) out.push("Line " + (i + 1) + ": item " + l.item + " is blocked in Wiise.");
-            if (!(Number(l.qty) > 0)) out.push("Line " + (i + 1) + ": quantity is missing.");
+            const it = ref.itemByNo[l.item], K = KINDS[l.kind], n = "Line " + (i + 1);
+            if (K) {
+                if (!(l.desc || "").trim()) out.push(n + ": type the description of the new " + l.kind + " item.");
+                else if (l.drawing && !l.touched) out.push(n + ": this refers to a drawing. Type the real details (sizes, material) into the description; an item is never created as \"as per drawing\".");
+                if ((l.cost || "").toString().trim() && !(nz(l.cost) >= 0 && /^[\s$\d.,]+$/.test(l.cost))) out.push(n + ": the cost is not a number.");
+                if ((l.price || "").toString().trim() && !/^[\s$\d.,]+$/.test(l.price)) out.push(n + ": the sell price is not a number.");
+            }
+            else if (!it) out.push(n + ": choose the Wiise item, make it a new SM / TD / SP / SPU item, or remove the line.");
+            else if (it.blocked) out.push(n + ": item " + l.item + " is blocked in Wiise.");
+            if (!(Number(l.qty) > 0)) out.push(n + ": quantity is missing.");
         });
+        if (f.lines.some(l => KINDS[l.kind] && KINDS[l.kind].one)) {
+            if (!f.smProd) out.push("SM/TD Production Date is empty.");
+            if (!f.smReq) out.push("SM/TD Customer Date Required is empty.");
+        }
         return out;
     }
     const cautions = d => {
@@ -706,6 +804,14 @@
         const c = S.ref.custByNo[f.custNo];
         if (c && c.hold) out.push("This customer is blocked for " + (c.hold === "Ship" ? "shipping" : "invoicing") + " in Wiise. The order can still be created.");
         if (d.ai && d.ai.is_order === false) out.push("The AI does not think this email is an order.");
+        f.lines.forEach((l, i) => {
+            if (!KINDS[l.kind]) return;
+            const n = "Line " + (i + 1) + " (new " + l.kind + ")", price = nz(l.price), cost = nz(l.cost);
+            if (l.priceSrc === "po" && l.poEach > 0 && l.poEach <= 1) out.push(n + ": the price on the customer's order is " + aud(l.poEach) + " each, which looks like a placeholder. Check it.");
+            if (!(price > 0)) out.push(n + ": no sell price" + (l.src && !(l.poPrice > 0) ? " on the customer's order" : "") + "; it goes into Wiise at $0.00 until a price is entered.");
+            else if (cost > 0 && price < cost) out.push(n + ": the sell price " + aud(price) + " is below the cost " + aud(cost) + ".");
+            if (l.cut) out.push(n + ": the description did not fit in Wiise's two description lines and was shortened. Check it.");
+        });
         return out;
     };
 
@@ -731,13 +837,42 @@
         return (_who = { id: short, src: "email" });
     }
 
+    // A new SM / TD / SP / SPU item. The number comes from Wiise's own number series: the series is
+    // moved on first (so nobody else is handed the same number), then the card is created with the
+    // settings Wiise's template gives that kind of item. Cost is optional and can be entered later.
+    async function wiiseNewItem(l) {
+        const K = KINDS[l.kind], ob = odBase();
+        let no = "", r;
+        for (let tries = 0; tries < 4 && !no; tries++) {
+            r = await fetch(ob + "/NoSeriesLines?$filter=" + encodeURIComponent("Series_Code eq '" + K.series + "'"), { headers: await hdr() });
+            if (!r.ok) throw new Error("the " + K.series + " number series could not be read (" + errText(r.status, await r.text()) + ")");
+            const row = ((await r.json()).value || []).filter(x => x.Open)[0], m = row && /^(.*?)(\d+)$/.exec(row.Last_No_Used || "");
+            if (!m) throw new Error("the " + K.series + " number series has no last number to continue from");
+            const next = m[1] + String(+m[2] + 1).padStart(m[2].length, "0");
+            r = await fetch(ob + "/NoSeriesLines(Series_Code='" + K.series + "',Line_No=" + row.Line_No + ")", { method: "PATCH", headers: await hdr({ "If-Match": row["@odata.etag"] || "*" }), body: JSON.stringify({ Last_No_Used: next, Last_Date_Used: today() }) });
+            if (r.ok) no = next;
+            else if (r.status !== 409 && r.status !== 412) throw new Error("the next " + K.series + " number could not be taken (" + errText(r.status, await r.text()) + ")");
+        }
+        if (!no) throw new Error("the " + K.series + " number series was busy; try again");
+        const body = Object.assign({ No: no, Description: (l.desc || "").trim().slice(0, DESC_MAX), Description_2: (l.desc2 || "").trim().slice(0, DESC2_MAX), Base_Unit_of_Measure: K.one ? "EACH" : (l.unit || "EACH") }, KIND_COMMON, K.setup);
+        const cost = nz(l.cost);
+        if (cost > 0) { body.Unit_Cost = cost; body.Last_Direct_Cost = cost; }
+        r = await fetch(ob + "/Item_Card_Excel", { method: "POST", headers: await hdr(), body: JSON.stringify(body) });
+        if (!r.ok) throw new Error("item " + no + " could not be created (" + errText(r.status, await r.text()) + ")");
+        const it = { no: no, name: body.Description, unit: body.Base_Unit_of_Measure, blocked: false, type: "Inventory" };      // known to the tab from now on
+        S.ref.items.push(it); S.ref.itemByNo[no] = it; S.ref.tokens.push(new Set(itemWords(no + " " + it.name)));
+        return no;
+    }
+
     async function wiiseCreateSO(d, say) {
         const f = d.form, ref = S.ref;
         const files = d.mail.atts.filter((a, i) => f.attach[i]).map(a => ({ name: a.name, bytes: a.bytes }));
         if (f.attachEmail && !d.mail.loose) files.push({ name: d.file.name, bytes: d.file.bytes });
         if (demo()) {      // localhost preview: pretend, so the screens can be tried
             await new Promise(r => setTimeout(r, 500));
-            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.item, q: Number(l.qty), unit: (ref.itemByNo[l.item] || {}).unit })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "", work: (f.work || "").trim(), workNote: "" };
+            f.lines.forEach((l, i) => { if (l.kind) l.madeNo = l.kind + "-DEMO-" + (i + 1); });
+            return { number: "SO-DEMO-" + String(Date.now()).slice(-4), lines: f.lines.map(l => ({ item: l.madeNo || l.item, q: Number(l.qty), unit: l.kind ? l.unit : (ref.itemByNo[l.item] || {}).unit, kind: l.kind || "", price: l.kind ? nz(l.price) : 0, disc: 0 })), failed: [], files: files.map(x => x.name), fileFailed: [], demo: true, assigned: (await wiiseUser()).id, assignNote: "", work: (f.work || "").trim(), workNote: "",
+                newItems: f.lines.filter(l => l.kind).map(l => ({ no: l.madeNo, kind: l.kind, desc: l.desc })), smNote: "" };
         }
         const base = await apiBase();
         const who = await wiiseUser();
@@ -784,18 +919,38 @@
             if (String(now.requestedDeliveryDate || "").slice(0, 10) !== f.date) throw new Error("Wiise did not keep the Requested Delivery Date.");
         } catch (e) { await undo((e && e.message) || String(e)); }
 
-        // Item number and quantity only: prices, discounts and the unit come from Wiise.
-        const ok = [], failed = [];
+        // Stock items: item number and quantity only; prices, discounts and the unit come from Wiise.
+        // New SM / TD / SP / SPU items: the item is created first, then the line carries the sell price
+        // (cost sits on the item card, and Wiise copies it to the line).
+        const ok = [], failed = [], newItems = [];
         for (let i = 0; i < f.lines.length; i++) {
             const l = f.lines[i];
-            say(so.number + ": adding line " + (i + 1) + " of " + f.lines.length + " (" + l.item + ")…");
+            let item = l.kind ? (l.madeNo || "") : l.item;
             try {
-                r = await fetch(base + "/salesOrders(" + so.id + ")/salesOrderLines", { method: "POST", headers: await hdr(), body: JSON.stringify({ lineType: "Item", lineObjectNumber: l.item, quantity: Number(l.qty) }) });
-                if (r.ok) { let made = {}; try { made = await r.json(); } catch (e) {} ok.push({ item: l.item, q: Number(l.qty), unit: made.unitOfMeasureCode || "" }); }
-                else failed.push({ item: l.item, why: errText(r.status, await r.text()) });
-            } catch (e) { failed.push({ item: l.item, why: e.message || String(e) }); }
+                if (l.kind && !item) {
+                    say(so.number + ": creating the new " + l.kind + " item for line " + (i + 1) + "…");
+                    item = l.madeNo = await wiiseNewItem(l);       // kept on the line: a second attempt never creates the item twice
+                }
+                if (l.kind) newItems.push({ no: item, kind: l.kind, desc: (l.desc || "").trim() });
+                say(so.number + ": adding line " + (i + 1) + " of " + f.lines.length + " (" + item + ")…");
+                const body = { lineType: "Item", lineObjectNumber: item, quantity: Number(l.qty) };
+                if (l.kind && nz(l.price) > 0) body.unitPrice = nz(l.price);
+                r = await fetch(base + "/salesOrders(" + so.id + ")/salesOrderLines", { method: "POST", headers: await hdr(), body: JSON.stringify(body) });
+                if (r.ok) { let made = {}; try { made = await r.json(); } catch (e) {} ok.push({ item: item, q: Number(l.qty), unit: made.unitOfMeasureCode || "", kind: l.kind || "", price: l.kind ? Number(made.unitPrice || 0) : 0, disc: l.kind ? Number(made.discountPercent || 0) : 0, net: Number(made.netAmount || 0) }); }
+                else failed.push({ item: item || ("new " + l.kind), why: errText(r.status, await r.text()) + (l.kind ? " (the item " + item + " itself was created)" : "") });
+            } catch (e) { failed.push({ item: item || ("new " + l.kind + " item"), why: e.message || String(e) }); }
         }
-        if (!ok.length) await undo("No line could be added (" + (failed[0] ? failed[0].item + ": " + failed[0].why : "unknown reason") + ").");
+        if (!ok.length) await undo("No line could be added (" + (failed[0] ? failed[0].item + ": " + failed[0].why : "unknown reason") + ")." + (newItems.length ? " New items already created: " + newItems.map(x => x.no).join(", ") + "." : ""));
+
+        // SM/TD dates on the order header; never a reason to lose the order
+        let smNote = "";
+        if (f.lines.some(l => KINDS[l.kind] && KINDS[l.kind].one)) {
+            say(so.number + ": setting the SM/TD dates…");
+            try {
+                r = await fetch(odBase() + "/SalesOrder(Document_Type='Order',No='" + q(so.number) + "')", { method: "PATCH", headers: await hdr({ "If-Match": "*" }), body: JSON.stringify({ SM_TD_Production_Date: melbMidnight(f.smProd), SM_TD_Customer_Date_Required: melbMidnight(f.smReq) }) });
+                if (!r.ok) smNote = "The SM/TD dates could not be set (" + errText(r.status, await r.text()) + "). Enter them on the order: Production " + dmy(f.smProd) + ", Customer Date Required " + dmy(f.smReq) + ".";
+            } catch (e) { smNote = "The SM/TD dates could not be set (" + (e.message || e) + "). Enter them on the order: Production " + dmy(f.smProd) + ", Customer Date Required " + dmy(f.smReq) + "."; }
+        }
 
         const done = [], fileFailed = [];
         for (let i = 0; i < files.length; i++) {
@@ -810,7 +965,7 @@
                 done.push(x.name);
             } catch (e) { fileFailed.push({ name: x.name, why: e.message || String(e) }); }
         }
-        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote, work: work, workNote: workNote };
+        return { number: so.number, lines: ok, failed: failed, files: done, fileFailed: fileFailed, assigned: assigned, assignNote: assignNote, work: work, workNote: workNote, newItems: newItems, smNote: smNote };
     }
 
     async function createOrder(d, many) {
@@ -1172,7 +1327,7 @@
         rec.subject = (d.mail && d.mail.subject) || d.file.name; rec.from = (d.mail && (d.mail.fromName || d.mail.from)) || "";
         if (f) {
             rec.po = f.poRead; rec.custNo = f.custNo; rec.cust = c.name || ""; rec.date = f.date; rec.loc = f.loc; rec.work = f.work || "";
-            rec.lines = f.lines.map(l => ({ item: l.item || "", name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.qty, unit: "", wrote: l.src ? [l.src.code, l.src.description].filter(Boolean).join(" · ") : "" }));
+            rec.lines = f.lines.map(l => ({ item: l.kind ? "new " + l.kind : (l.item || ""), name: l.kind ? (l.desc || "") : (S.ref.itemByNo[l.item] || {}).name || "", q: l.qty, unit: "", wrote: lineWrote(l) }));
         }
         histSave(all);
     }
@@ -1185,7 +1340,7 @@
             state: "created", error: "", created: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
             ship: f.shipMode === "default" ? "Customer's own address" + (addrLine(c) ? " · " + addrLine(c) : "") : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship),
             assigned: r.assigned || "", work: r.work || "",
-            lines: r.lines.map(l => { const src = (f.lines.find(x => x.item === l.item) || {}).src; return { item: l.item, name: (S.ref.itemByNo[l.item] || {}).name || "", q: l.q, unit: l.unit || "", wrote: src ? [src.code, src.description].filter(Boolean).join(" · ") : "" }; }),
+            lines: r.lines.map(l => { const fl = f.lines.find(x => (x.madeNo || x.item) === l.item) || {}; return { item: l.item, name: fl.kind ? (fl.desc || "") + " (new " + fl.kind + ")" : (S.ref.itemByNo[l.item] || {}).name || "", q: l.q, unit: l.unit || "", wrote: lineWrote(fl) }; }),
             failed: r.failed.map(x => x.item + " (" + x.why + ")"), files: r.files, subject: d.mail.subject || d.file.name, from: d.mail.fromName || d.mail.from || "",
             by: histWho(), demo: !!r.demo,
         });
@@ -1292,6 +1447,10 @@
 
         h += row("Requested Delivery Date", '<input type="date" class="oi-in' + (f.date ? "" : " bad") + '" data-f="date" value="' + escA(f.date) + '"' + ro + ">"
             + read("Written as", ai.delivery_date_as_written || (f.date ? "" : "no delivery date found")));
+        if (f.lines.some(l => KINDS[l.kind] && KINDS[l.kind].one)) {
+            h += row("SM/TD Production Date", '<input type="date" class="oi-in' + (f.smProd ? "" : " bad") + '" data-f="smProd" value="' + escA(f.smProd || "") + '"' + ro + '><div class="oi-note">Needed because this order has SM / TD lines.</div>');
+            h += row("SM/TD Customer Date Required", '<input type="date" class="oi-in' + (f.smReq ? "" : " bad") + '" data-f="smReq" value="' + escA(f.smReq || "") + '"' + ro + ">");
+        }
 
         const opt = (mode, label, extra) => '<label class="oi-opt"><input type="radio" name="oiShip" data-ship="' + mode + '"' + (f.shipMode === mode ? " checked" : "") + ro + "> " + label + "</label>" + (extra || "");
         const s = f.ship, sIn = (k, ph, cls) => '<input class="oi-in ' + (cls || "") + '" data-f="ship.' + k + '" maxlength="' + LIMITS[k] + '" placeholder="' + ph + '" value="' + escA(s[k]) + '"' + ro + ">";
@@ -1310,14 +1469,38 @@
 
         h += '<div style="margin-top:14px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:34%;">Customer wrote</th><th>Wiise item</th><th style="width:92px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
             + f.lines.map((l, i) => {
-                const it = ref.itemByNo[l.item], k = CONF[it ? l.conf : "none"] || CONF.none;
-                return "<tr><td>" + (i + 1) + '</td><td class="oi-wrote">' + (l.src ? (l.src.code ? "<strong>" + esc(l.src.code) + "</strong><br>" : "") + esc(l.src.description) + "<br>Qty " + esc(l.src.quantity) + (l.src.unit ? " " + esc(l.src.unit) : "") + (l.src.note ? "<br><em>" + esc(l.src.note) + "</em>" : "") : "<em>added by you</em>")
-                    + '</td><td><span class="oi-sugwrap"><input class="oi-in w' + (it && !it.blocked ? "" : " bad") + '" data-sug="item" data-line="' + i + '" autocomplete="off" placeholder="Type an item number or words…" value="' + escA(l.item) + '"' + ro + "></span>"
-                    + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + esc(it ? l.why : "") + "</div></td>"
-                    + '<td><input type="number" min="0" step="any" class="oi-in w' + (Number(l.qty) > 0 ? "" : " bad") + '" data-line="' + i + '" data-lf="qty" value="' + escA(l.qty) + '"' + ro + ">" + (it && it.unit ? '<div class="oi-note">' + esc(it.unit) + "</div>" : "") + "</td>"
+                const it = ref.itemByNo[l.item], K = KINDS[l.kind], k = CONF[it ? l.conf : "none"] || CONF.none, at = ' data-line="' + i + '"';
+                const wrote1 = s => (s.code ? "<strong>" + esc(s.code) + "</strong><br>" : "") + esc(s.description) + "<br>Qty " + esc(s.quantity) + (s.unit ? " " + esc(s.unit) : "") + (s.unit_price > 0 ? " · " + aud(s.unit_price) + " each" : s.line_total > 0 ? " · " + aud(s.line_total) + " total" : "") + (s.material ? "<br>Material: " + esc(s.material) : "") + (s.note ? "<br><em>" + esc(s.note) + "</em>" : "");
+                const wrote = l.src ? wrote1(l.src) : l.parts ? l.parts.map(p => (p.src ? wrote1(p.src) : "<em>added by you</em>")).join('<hr style="border:0;border-top:1px dashed rgba(128,128,128,.4);margin:5px 0;">') : "<em>added by you</em>";
+                const kindSel = '<select class="oi-in"' + at + ' data-lf="kind" style="margin-bottom:5px;"' + (ro || l.parts ? " disabled" : "") + '><option value="">Stock item</option>' + Object.keys(KINDS).map(x => '<option value="' + x + '"' + (l.kind === x ? " selected" : "") + ">" + KINDS[x].label + "</option>").join("") + "</select>";
+                let cell;
+                if (K) {
+                    const alt = l.stock && ref.itemByNo[l.stock], needs = l.drawing && !l.touched, src = l.src || {};
+                    cell = kindSel + ' <span class="oi-chip oi-b">NEW ' + l.kind + "</span>" + (l.madeNo ? " <strong>" + esc(l.madeNo) + "</strong>" : "")
+                        + '<input class="oi-in w' + ((l.desc || "").trim() && !needs ? "" : " bad") + '"' + at + ' data-lf="desc" style="display:block;" maxlength="' + DESC_MAX + '" placeholder="Description (what is to be ' + (K.one ? "made" : "bought") + ')" value="' + escA(l.desc) + '"' + ro + ">"
+                        + '<input class="oi-in w"' + at + ' data-lf="desc2" maxlength="' + DESC2_MAX + '" style="display:block;margin-top:4px;" placeholder="Description 2 (material, finish, to suit…)" value="' + escA(l.desc2) + '"' + ro + ">"
+                        + (needs ? '<div class="oi-note oi-needs" style="color:#c62828;font-weight:700;">Refers to a drawing: type the real details into the description.</div>' : "")
+                        + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px;">'
+                        + (K.one ? "" : '<select class="oi-in"' + at + ' data-lf="unit"' + ro + ">" + NEW_UNITS.map(u => '<option' + (l.unit === u ? " selected" : "") + ">" + u + "</option>").join("") + "</select>")
+                        + '<span>Cost</span><input class="oi-in"' + at + ' data-lf="cost" inputmode="decimal" style="width:84px;" placeholder="optional" value="' + escA(l.cost) + '"' + ro + ">"
+                        + '<span>×</span><input class="oi-in"' + at + ' data-lf="mult" inputmode="decimal" style="width:54px;" value="' + escA(l.mult) + '"' + ro + ">"
+                        + '<span>= Sell</span><input class="oi-in"' + at + ' data-lf="price" inputmode="decimal" style="width:92px;" placeholder="0.00" value="' + escA(l.price) + '"' + ro + "></div>"
+                        + '<div class="oi-note">' + (K.one ? "Cost and sell price are for the whole lot (quantity 1), ex GST." : "Cost and sell price are per " + esc((l.unit || "EACH").toLowerCase()) + ", ex GST.")
+                        + (l.poPrice > 0 ? "<br>Price on the customer's order: <strong>" + (K.one && src.line_total > 0 && !(src.unit_price > 0) ? aud(l.poPrice) + " total" : aud(l.poEach) + " each" + (K.one ? " × " + esc(l.n) + " = " + aud(l.poPrice) : "")) + "</strong>" + (l.priceSrc === "po" ? " (used)" : " (not used; you typed another)") : "")
+                        + (l.why ? "<br>" + esc(l.why) : "")
+                        + (alt ? '<br>Close stock item: <strong>' + esc(alt.no) + "</strong> " + esc(alt.name) + (ro ? "" : ' <button class="oi-btn" data-act="usestock" data-i="' + i + '">Use the stock item instead</button>') : "")
+                        + (l.parts ? "<br>Combined from " + l.parts.length + " lines." + (ro ? "" : ' <button class="oi-btn" data-act="splitline" data-i="' + i + '">Split back into ' + l.parts.length + " lines</button>") : "") + "</div>";
+                } else {
+                    cell = kindSel + '<span class="oi-sugwrap"><input class="oi-in w' + (it && !it.blocked ? "" : " bad") + '" data-sug="item" data-line="' + i + '" autocomplete="off" placeholder="Type an item number or words…" value="' + escA(l.item) + '"' + ro + "></span>"
+                        + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + esc(it ? l.why : "") + "</div>";
+                }
+                return "<tr><td>" + (i + 1) + '</td><td class="oi-wrote">' + wrote + "</td><td>" + cell + "</td>"
+                    + "<td>" + (K && K.one ? '<input class="oi-in w" value="1" disabled><div class="oi-note">Always 1' + (l.parts ? "" : "; the " + esc(l.n) + " off is in the description") + "</div>"
+                        : '<input type="number" min="0" step="any" class="oi-in w' + (Number(l.qty) > 0 ? "" : " bad") + '" data-line="' + i + '" data-lf="qty" value="' + escA(l.qty) + '"' + ro + ">" + (K ? '<div class="oi-note">' + esc(l.unit || "EACH") + "</div>" : it && it.unit ? '<div class="oi-note">' + esc(it.unit) + "</div>" : "")) + "</td>"
                     + "<td>" + (ro ? "" : '<button class="oi-x" data-act="rmline" data-i="' + i + '" title="Remove this line">×</button>') + "</td></tr>";
-            }).join("") + "</tbody></table>" + (ro ? "" : '<button class="oi-btn" data-act="addline" style="margin-top:8px;">+ Add line</button>')
-            + '<div class="oi-note">Only the item number and quantity are sent. Prices, discounts and the unit come from Wiise.</div></div>';
+            }).join("") + "</tbody></table>" + (ro ? "" : '<button class="oi-btn" data-act="addline" style="margin-top:8px;">+ Add line</button>'
+                + ["SM", "TD"].map(kd => { const n = f.lines.filter(l => l.kind === kd && !l.parts).length; return n >= 2 ? ' <button class="oi-btn" data-act="combine" data-kind="' + kd + '" style="margin-top:8px;" title="One ' + kd + ' item covering all of them, with every size listed in its description. You can split it back.">Combine the ' + n + " " + kd + " lines into one " + kd + " item</button>" : ""; }).join(""))
+            + '<div class="oi-note">Stock items: only the item number and quantity are sent; prices, discounts and the unit come from Wiise. New SM / TD / SP / SPU items are created in Wiise when the order is created, each with a new number, and their sell price is put on the order line.</div></div>';
 
         const files = d.mail.atts.map((a, i) => a.skip ? "" : '<label class="oi-opt"><input type="checkbox" data-att="' + i + '"' + (f.attach[i] ? " checked" : "") + ro + "> " + esc(a.name) + ' <span class="oi-note">(' + kb(a.bytes.length) + (a.unread ? " · not read by the AI" : "") + (a.cid && kindOf(a.name, a.mime, a.bytes) === "image" ? " · picture inside the email text" : "") + ")</span></label>").join("")
             + (d.mail.loose ? "" : '<label class="oi-opt"><input type="checkbox" data-att="email"' + (f.attachEmail ? " checked" : "") + ro + "> The email itself <span class=\"oi-note\">(" + esc(d.file.name) + ")</span></label>");
@@ -1336,6 +1519,9 @@
             const r = d.result;
             h += '<div class="oi-box oi-ok"><strong>' + esc(r.number) + "</strong>" + (r.demo ? " (demo only, nothing sent to Wiise)" : wiiseDocLinkHtml("Sales Order", r.number).replace("font-size:11px; opacity:0.7;", "font-size:15px; font-weight:700;")) + " created · " + r.lines.length + (r.lines.length === 1 ? " line" : " lines") + " · External Document No. " + esc(f.extDoc)
                 + "<br>" + r.lines.map(l => esc(l.item) + " × " + esc(l.q) + (l.unit ? " " + esc(l.unit) : "")).join(" · ")
+                + (r.newItems && r.newItems.length ? "<br><strong>New items created:</strong> " + r.newItems.map(x => "<strong>" + esc(x.no) + "</strong> " + esc(x.desc)).join(" · ") : "")
+                + r.lines.filter(l => l.kind).map(l => "<br>" + esc(l.item) + ": sell price " + aud(l.price) + (l.disc > 0 ? ' <strong style="color:#b26a00;">Wiise applied this customer\'s ' + esc(l.disc) + "% line discount, so the line is " + aud(l.net) + ". Remove the discount on the order if the price was meant to be net.</strong>" : "")).join("")
+                + (r.smNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.smNote) + "</div>" : "")
                 + (r.assigned ? "<br>Assigned User ID: <strong>" + esc(r.assigned) + "</strong>" : "")
                 + (r.files.length ? "<br>Attached: " + r.files.map(esc).join(", ") : "")
                 + (r.work ? "<br>Work Description: " + esc(r.work) : "")
@@ -1430,8 +1616,16 @@
         if (t.dataset.f) {
             const path = t.dataset.f.split(".");
             if (path.length === 2) d.form[path[0]][path[1]] = t.value; else d.form[path[0]] = t.value;
-            if (/^(extDoc|date|ship\.name|ship\.a1)$/.test(t.dataset.f)) t.classList.toggle("bad", !t.value.trim());
+            if (/^(extDoc|date|smProd|smReq|ship\.name|ship\.a1)$/.test(t.dataset.f)) t.classList.toggle("bad", !t.value.trim());
         } else if (t.dataset.lf === "qty") { d.form.lines[+t.dataset.line].qty = t.value; t.classList.toggle("bad", !(Number(t.value) > 0)); }
+        else if (t.dataset.lf && t.tagName !== "SELECT") {       // the boxes of a new SM / TD / SP / SPU item
+            const l = d.form.lines[+t.dataset.line], k = t.dataset.lf; if (!l) return;
+            l[k] = t.value;
+            if (k === "desc") { l.touched = true; l.cut = false; t.classList.toggle("bad", !t.value.trim()); const nd = t.closest("td").querySelector(".oi-needs"); if (nd) nd.remove(); }
+            else if (k === "price") l.priceSrc = t.value.trim() ? "typed" : "";
+            else if (k === "mult") l.multTouched = true;
+            if (k === "cost" || k === "mult" || (k === "price" && !t.value.trim())) { recalcPrice(l); const p = t.closest("tr").querySelector('[data-lf="price"]'); if (p && p !== t) p.value = l.price; }
+        }
         else return;
         renderFoot();
     }
@@ -1442,6 +1636,8 @@
         else if (t.dataset.att === "email") d.form.attachEmail = t.checked;
         else if (t.dataset.att != null) d.form.attach[+t.dataset.att] = t.checked;
         else if (t.tagName !== "SELECT") return;       // text, number and date boxes are handled as you type
+        else if (t.dataset.lf === "kind") { const l = d.form.lines[+t.dataset.line]; if (l) { setKind(l, t.value); if (!l.kind) { l.conf = d.form && S.ref.itemByNo[l.item] ? l.conf : "none"; } } }
+        else if (t.dataset.lf === "unit") { const l = d.form.lines[+t.dataset.line]; if (l) { l.unit = t.value; l.unitTouched = true; } }
         else if (t.dataset.f) d.form[t.dataset.f] = t.value;
         renderForm();
     }
@@ -1463,7 +1659,10 @@
         else if (!d) return;
         else if (act === "view") { S.view.att = +b.dataset.i; $("oiSrc").innerHTML = sourceHtml(d); }
         else if (act === "rmline") { d.form.lines.splice(+b.dataset.i, 1); renderForm(); }
-        else if (act === "addline") { d.form.lines.push({ src: null, item: "", qty: "", conf: "none", why: "" }); renderForm(); }
+        else if (act === "addline") { d.form.lines.push({ src: null, item: "", qty: "", conf: "none", why: "", kind: "", desc: "", desc2: "", cost: "", mult: "", price: "", priceSrc: "", unit: "EACH", stock: "", drawing: false, touched: false }); renderForm(); }
+        else if (act === "usestock") { const l = d.form.lines[+b.dataset.i]; if (l && l.stock) { setKind(l, ""); l.item = l.stock; l.conf = "picked"; l.why = ""; renderForm(); } }
+        else if (act === "combine") { combineLines(d.form, b.dataset.kind); renderForm(); }
+        else if (act === "splitline") { splitLine(d.form, +b.dataset.i); renderForm(); }
         else if (act === "reread") { if (!demo() && !aiKey()) { openKeyDialog(); return; } d.form = null; d.createError = ""; d.status = "queued"; S.queue = S.queue.then(() => processDraft(d)); renderList(); renderReview(); }
         else if (act === "create") confirmCreate(d);
     }
@@ -1488,6 +1687,8 @@
             + "<div><strong>" + esc(c.no + " · " + c.name) + "</strong><br>External Document No. <strong>" + esc(f.extDoc) + "</strong> · Location <strong>" + esc(f.loc) + "</strong> · Requested delivery <strong>" + esc(dmy(f.date)) + "</strong><br>Deliver to: " + esc(ship)
             + "<br>" + f.lines.length + (f.lines.length === 1 ? " line" : " lines") + " · " + nAtt + (nAtt === 1 ? " attachment" : " attachments")
             + ((f.work || "").trim() ? "<br>Work Description: " + esc(f.work.trim()) : "")
+            + (f.lines.some(l => l.kind) ? "<br><strong>New items to be created in Wiise:</strong> " + Object.keys(KINDS).map(kd => { const n = f.lines.filter(l => l.kind === kd && !l.madeNo).length; return n ? n + " × " + kd : ""; }).filter(Boolean).join(", ") + (f.lines.some(l => l.madeNo) ? " (already created earlier: " + f.lines.filter(l => l.madeNo).map(l => l.madeNo).join(", ") + ")" : "")
+                + (f.lines.some(l => KINDS[l.kind] && KINDS[l.kind].one) ? "<br>SM/TD Production Date <strong>" + esc(dmy(f.smProd)) + "</strong> · Customer Date Required <strong>" + esc(dmy(f.smReq)) + "</strong>" : "") : "")
             + "<br>Assigned User ID <strong>" + (who.id ? esc(who.id) + "</strong> (you)" : "blank</strong> (your Wiise user was not found)") + "</div>"
             + (unsure ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #ffd54f;color:#6d4c00;margin-top:10px;">' + unsure + (unsure === 1 ? " line is" : " lines are") + " an AI match marked LIKELY or GUESS. Make sure you have checked " + (unsure === 1 ? "it" : "them") + ".</div>" : "")
             + '<div style="margin-top:10px;">The order is created <strong>Open</strong> under your Wiise login. It is not released and nothing is sent to the customer.</div>'
@@ -1527,10 +1728,14 @@
             delivery_method: /loose/i.test(d.file.name) ? "pickup" : "delivery", ship_to: /site/i.test(d.file.name) ? { name: "Northside Air Warehouse", contact: "", phone: "", address_line1: "7 Depot Ct", address_line2: "", suburb: "Thomastown", state: "VIC", postcode: "3074" }
                 : { name: "Riverbend Apartments", contact: "Alex", phone: "0400 000 000", address_line1: "25 Riverbend Drive", address_line2: "Lot 3", suburb: "Abbotsford", state: "VIC", postcode: "3067" },
             delivery_instructions: "Call 30 minutes before arrival.",
-            lines: [{ code: "DFX150", description: "150 flex 6m", quantity: 12, unit: "ea", note: "" }, { code: "", description: "200mm flexible duct 6 metre", quantity: 8, unit: "", note: "" }, { code: "X-99", description: "Custom plenum box 450x450", quantity: 2, unit: "", note: "made to order" }],
+            lines: [{ code: "DFX150", description: "150 flex 6m", quantity: 12, unit: "ea", unit_price: 0, line_total: 0, material: "", note: "" }, { code: "", description: "200mm flexible duct 6 metre", quantity: 8, unit: "", unit_price: 0, line_total: 0, material: "", note: "" },
+                { code: "X-99", description: "Custom plenum box 450x450", quantity: 2, unit: "", unit_price: 20, line_total: 0, material: "galv", note: "made to order" }, { code: "", description: "Cushion box 345x345x125", quantity: 5, unit: "", unit_price: 0, line_total: 0, material: "", note: "" },
+                { code: "", description: "Transition as per drawing M-01", quantity: 1, unit: "", unit_price: 1, line_total: 0, material: "", note: "" }, { code: "", description: "111x111 neck size, ECG", quantity: 6, unit: "", unit_price: 0, line_total: 0, material: "", note: "" }],
             warnings: ["Demo data: nothing was sent to the AI."] }),
         match: ask => ({ customer_number: (ask.customer_candidates[0] || {}).number || "", customer_confidence: "medium", customer_reason: "similar name (demo)",
-            lines: ask.lines.map(l => /200/.test(l.written_description) ? { index: l.index, item_number: "DFX200", confidence: "medium", reason: "200 mm x 6 m flex (demo)" } : { index: l.index, item_number: "", confidence: "none", reason: "" }) }),
+            lines: ask.lines.map(l => /200/.test(l.written_description) ? { index: l.index, kind: "stock", item_number: "DFX200", confidence: "medium", reason: "200 mm x 6 m flex (demo)", new_description: "", new_description_2: "", needs_details: false }
+                : /neck/i.test(l.written_description) ? { index: l.index, kind: "SP", item_number: "", confidence: "medium", reason: "non-stock grille (demo)", new_description: l.written_description, new_description_2: "", needs_details: false }
+                : { index: l.index, kind: "SM", item_number: /plenum/i.test(l.written_description) ? "DGR300" : "", confidence: "medium", reason: "made to order (demo)", new_description: l.written_description.replace(/cushion box/i, "C/Box"), new_description_2: /plenum/i.test(l.written_description) ? "Galv" : "", needs_details: /drawing/i.test(l.written_description) }) }),
     };
 
     // =====================================================================
@@ -1542,5 +1747,5 @@
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
-    window.orderInbox = { histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
+    window.orderInbox = { kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
 })();
