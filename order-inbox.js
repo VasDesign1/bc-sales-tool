@@ -333,7 +333,7 @@
     }
     // Sell price follows cost x multiplier unless the customer's order states a price or one was typed.
     function recalcPrice(l) {
-        if (l.priceSrc === "po" || l.priceSrc === "typed") return;
+        if (l.priceSrc === "po" || l.priceSrc === "typed" || l.priceSrc === "hist") return;
         const cost = nz(l.cost), m = nz(l.mult);
         l.price = cost > 0 && m > 0 ? (cost * m).toFixed(2) : ""; l.priceSrc = l.price ? "calc" : "";
     }
@@ -357,7 +357,7 @@
             const each = src.unit_price > 0 ? src.unit_price : (src.line_total > 0 ? src.line_total / l.n : 0);
             const po = K.one ? (src.line_total > 0 ? src.line_total : each * l.n) : each;
             l.poEach = each; l.poPrice = po;
-            if (po > 0) { l.price = po.toFixed(2); l.priceSrc = "po"; } else { l.priceSrc = ""; recalcPrice(l); }
+            if (po > 0) { l.price = po.toFixed(2); l.priceSrc = "po"; } else if (l.priceSrc !== "hist") { l.priceSrc = ""; recalcPrice(l); }
         }
     }
     // Several SM (or TD) lines made into one item, and back again; the checker chooses on the spot.
@@ -377,6 +377,126 @@
     }
     function splitLine(f, i) { const l = f.lines[i]; if (l && l.parts) f.lines.splice.apply(f.lines, [i, 1].concat(l.parts)); }
     const lineWrote = l => (l.src ? [l.src.code, l.src.description].filter(Boolean).join(" · ") : l.parts ? l.parts.map(lineWrote).filter(Boolean).join("; ") : "");
+    // ---- Remembered choices (Faik, 2026-12-04) ----
+    // Customers order the same things in the same words. When an order is created, what the checker
+    // settled on for each line is kept per customer: "this wording -> this stock item" or
+    // "this wording -> a new SM / TD / SP / SPU item described like this". The next time that customer
+    // writes the same words, the choice is applied before anyone has to look. Kept in this browser and
+    // in the person's own file in SharePoint (next to the History), newest choice wins.
+    const MEM_STORE = "bcstOrderInboxMemory";
+    const memLoad = () => { try { const v = JSON.parse(localStorage.getItem(MEM_STORE) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };
+    const memSave = m => { try { localStorage.setItem(MEM_STORE, JSON.stringify(m)); } catch (e) {} cloudSoon(); };
+    function memMerge(a, b) {
+        const out = {};
+        [a || {}, b || {}].forEach(src => Object.keys(src).forEach(c => { const o = (out[c] = out[c] || {}); Object.keys(src[c] || {}).forEach(k => { const v = src[c][k]; if (v && v.ts && (!o[k] || String(v.ts) > String(o[k].ts))) o[k] = v; }); }));
+        return out;
+    }
+    const stripCount = s => String(s || "").replace(/^\s*\d+\s*(x|off|no\.?|pcs?)\s+/i, "").trim();
+    const leadCount = s => { const m = /^\s*(\d+)\s*(x|off|no\.?|pcs?)\s+/i.exec(String(s || "")); return m ? +m[1] : 1; };
+    const memKey = src => itemWords((src.code || "") + " " + (src.description || "")).join(" ");
+    function memRecord(d) {
+        const f = d.form;
+        if (!f.custNo || f.custNo === NO_ACCOUNT_CUSTOMER) return;        // the no-account customer is many different people
+        const all = memLoad(), mine = (all[f.custNo] = all[f.custNo] || {}), ts = new Date().toISOString(), so = (d.result && d.result.number) || "", by = histWho();
+        const one = l => {
+            if (l.parts) { l.parts.forEach(one); return; }
+            if (!l.src) return;
+            const k = memKey(l.src); if (!k) return;
+            if (KINDS[l.kind]) mine[k] = { kind: l.kind, desc: KINDS[l.kind].one ? stripCount(l.desc) : (l.desc || "").trim(), desc2: (l.desc2 || "").trim(), mult: l.mult, ts: ts, so: so, by: by };
+            else if (l.item) mine[k] = { kind: "", item: l.item, ts: ts, so: so, by: by };
+        };
+        f.lines.forEach(one);
+        memSave(all);
+    }
+    function applyMemory(d) {
+        const f = d.form; if (!f || !f.custNo) return 0;
+        const mine = memMerge(memLoad(), CLOUD.othersMem || {})[f.custNo]; if (!mine) return 0;
+        let n = 0;
+        f.lines.forEach(l => {
+            if (!l.src || l.parts || l.conf === "exact" || l.conf === "picked") return;
+            const m = mine[memKey(l.src)]; if (!m) return;
+            const when = "You chose this for the same wording on " + dmy(String(m.ts).slice(0, 10)) + (m.so ? " (" + m.so + ")" : "") + ".";
+            if (KINDS[m.kind]) {
+                // a line that points to a drawing keeps asking for its own details: last time's details were for another job
+                if (!l.drawing) { l.aiDesc = m.desc || l.aiDesc; l.aiDesc2 = m.desc2 || ""; l.touched = false; if (m.mult) { l.mult = String(m.mult); l.multTouched = true; } }
+                setKind(l, m.kind); l.item = ""; l.conf = "remembered"; l.why = when; n++;
+            } else if (m.item && S.ref.itemByNo[m.item] && !S.ref.itemByNo[m.item].blocked) { setKind(l, ""); l.item = m.item; l.conf = "remembered"; l.why = when; n++; }
+        });
+        return n;
+    }
+
+    // ---- What this customer bought before (posted invoices, last 3 months) ----
+    // Stock lines show how often and at what price the customer bought the item. New SM / TD / SP / SPU
+    // lines are compared with the one-off items already sold to this customer: the same product fills in
+    // last time's cost and sell price (scaled per piece), a similar one is shown for reference only.
+    // The new item still gets its own number. Cost of an earlier one-off comes from its item card.
+    const HIST_MONTHS = 3;
+    const monthsAgo = n => { const t = new Date(today() + "T00:00:00Z"); t.setUTCMonth(t.getUTCMonth() - n); return t.toISOString().slice(0, 10); };
+    function loadBought(custNo) {
+        if (!custNo || custNo === NO_ACCOUNT_CUSTOMER) return Promise.resolve({ lines: [], byItem: {} });
+        S.bought = S.bought || {};
+        if (S.bought[custNo]) return S.bought[custNo];
+        const job = (async () => {
+            let lines = [];
+            if (demo()) lines = (DEMO.bought[custNo] || []).map(x => Object.assign({}, x));
+            else {
+                const base = await apiBase(), flt = "?$filter=" + encodeURIComponent("customerNumber eq '" + q(custNo) + "' and postingDate ge " + monthsAgo(HIST_MONTHS));
+                let inv;
+                try { inv = await getAll(base + "/salesInvoices" + flt + "&$select=number,postingDate,status&$expand=" + encodeURIComponent("salesInvoiceLines($select=lineType,lineObjectNumber,description,quantity,unitPrice,discountPercent,netAmount)")); }
+                catch (e) { inv = await getAll(base + "/salesInvoices" + flt + "&$expand=salesInvoiceLines"); }
+                inv.forEach(h => {
+                    if (h.status === "Draft" || h.status === "In Review") return;        // not posted yet
+                    (h.salesInvoiceLines || []).forEach(x => { if (x.lineType !== "Item" || !x.lineObjectNumber || !(x.quantity > 0)) return; lines.push({ item: x.lineObjectNumber, desc: x.description || "", desc2: "", date: String(h.postingDate || "").slice(0, 10), inv: h.number || "", qty: x.quantity, price: x.unitPrice || 0, disc: x.discountPercent || 0, each: (x.netAmount || 0) / x.quantity, cost: 0 }); });
+                });
+                const nos = Array.from(new Set(lines.filter(x => ONE_OFF.test(x.item)).map(x => x.item)));
+                for (let i = 0; i < nos.length; i += 12) {
+                    try {
+                        const rows = await getAll(odBase() + "/Item_Card_Excel?$filter=" + encodeURIComponent(nos.slice(i, i + 12).map(n => "No eq '" + q(n) + "'").join(" or ")) + "&$select=No,Description,Description_2,Unit_Cost,Last_Direct_Cost");
+                        rows.forEach(c => lines.forEach(x => { if (x.item === c.No) { x.cost = c.Unit_Cost || c.Last_Direct_Cost || 0; x.desc = c.Description || x.desc; x.desc2 = c.Description_2 || ""; } }));
+                    } catch (e) { console.warn("[Order Inbox] item cards for earlier one-offs not readable:", e.message || e); }
+                }
+            }
+            lines.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+            const byItem = {}; lines.forEach(x => (byItem[x.item] = byItem[x.item] || []).push(x));
+            return { lines: lines, byItem: byItem };
+        })();
+        S.bought[custNo] = job; job.catch(() => { delete S.bought[custNo]; });
+        return job;
+    }
+    const DESC_NOISE = new Set(["off", "x", "no", "pcs", "pc", "mm", "with", "the", "and", "to", "of", "a", "as", "per", "each", "ea", "in", "for"]);
+    const descTokens = s => itemWords(stripCount(s)).filter(w => !DESC_NOISE.has(w));
+    // Earlier one-off items sold to this customer that look like this new line: [{ x, same, score, pn, cost, sell }]
+    function earlierLike(d, l) {
+        const K = KINDS[l.kind], h = d.bought;
+        if (!K || !h || l.parts) return [];
+        const mine = [new Set(descTokens((l.desc || "") + " " + (l.desc2 || ""))), new Set(descTokens(l.src ? l.src.description : ""))].filter(t => t.size);
+        if (!mine.length) return [];
+        const nums = t => Array.from(t).filter(w => /^\d/.test(w)).sort().join(",");
+        const seen = {}, out = [];
+        h.lines.forEach(x => {
+            if (!ONE_OFF.test(x.item) || seen[x.item]) return; seen[x.item] = 1;
+            const t = new Set(descTokens(x.desc + " " + x.desc2)); if (!t.size) return;
+            let best = 0, same = false;
+            mine.forEach(m => { let hit = 0; m.forEach(w => { if (t.has(w)) hit++; }); const j = hit / (m.size + t.size - hit); if (j > best) best = j; if (j >= 0.6 && nums(m) === nums(t)) same = true; });
+            if (best < 0.4) return;
+            const pOne = /^(SM|TD)/.test(x.item), pn = pOne ? leadCount(x.desc) : 1, n = K.one ? (l.n || 1) : 1;
+            out.push({ x: x, same: same, score: best, pn: pn, cost: (x.cost / pn) * n, sell: (x.each / pn) * n });
+        });
+        out.sort((a, b) => (b.same - a.same) || (b.score - a.score));
+        return out.slice(0, 2);
+    }
+    function useEarlier(l, m, auto) {
+        if (m.cost > 0) l.cost = m.cost.toFixed(2);
+        if (m.sell > 0 && l.priceSrc !== "po" && !(auto && l.priceSrc === "typed")) { l.price = m.sell.toFixed(2); l.priceSrc = "hist"; }
+        else recalcPrice(l);
+        l.histUsed = m.x.item;
+    }
+    // Same product sold before and nothing typed yet: last time's cost and sell price go in by themselves.
+    function applyBought(d) {
+        const f = d.form; if (!f || !d.bought) return;
+        f.lines.forEach(l => { if (!KINDS[l.kind] || l.parts || l.costTouched || l.histUsed || nz(l.cost) > 0) return; const m = earlierLike(d, l)[0]; if (m && m.same) useEarlier(l, m, true); });
+    }
+
     // The SM/TD dates on the order are date-times at Melbourne midnight (seen on existing orders).
     const melbMidnight = ymd => { const u = new Date(ymd + "T00:00:00Z"), loc = new Date(u.toLocaleString("en-US", { timeZone: "Australia/Melbourne" })), utc = new Date(u.toLocaleString("en-US", { timeZone: "UTC" })); return new Date(u.getTime() - (loc - utc)).toISOString().replace(".000Z", "Z"); };
 
@@ -722,6 +842,7 @@
                 attach: d.mail.atts.map(a => !a.skip && !(a.cid && kindOf(a.name, a.mime, a.bytes) === "image")), attachEmail: !d.mail.loose,      // the email itself is always ticked, like the PO (Faik, 2026-12-03)
             };
             await customerChanged(d, true);
+            applyMemory(d); applyBought(d);
             d.status = "ready"; d.step = "";
             histRead(d, false);
         } catch (e) {
@@ -736,6 +857,12 @@
     // Customer set or changed: fetch its ship-to codes and decide the delivery address option.
     async function customerChanged(d, first) {
         const f = d.form;
+        d.bought = null; d.boughtNote = "";
+        if (f.custNo && f.custNo !== NO_ACCOUNT_CUSTOMER) {      // what they bought in the last 3 months; arrives a moment later
+            const cn = f.custNo; d.boughtNote = "loading";
+            loadBought(cn).then(h => { if (d.form !== f || f.custNo !== cn) return; d.bought = h; d.boughtNote = ""; applyBought(d); if (cur() === d) renderForm(); })
+                .catch(e => { if (d.form !== f || f.custNo !== cn) return; d.boughtNote = "The customer's invoices could not be read from Wiise (" + ((e && e.message) || e) + ")."; if (cur() === d) renderForm(); });
+        }
         d.shipTos = [];
         if (f.custNo) { try { d.shipTos = await loadShipTos(f.custNo); } catch (e) { d.notes.push("The customer's pre-set ship-to addresses could not be read from Wiise (" + (e.message || e) + ")."); } }
         const c = S.ref.custByNo[f.custNo], read = f.ship, hasRead = !!(read.a1 || read.pc);
@@ -983,6 +1110,7 @@
             d.result = await wiiseCreateSO(d, text => { if (typeof setBusyDetail === "function") setBusyDetail(text); });
             d.status = "created";
             histAdd(d);
+            try { memRecord(d); } catch (e) { console.warn("[Order Inbox] choices not remembered:", e); }
             if (TEST_MODE) { const m = /(\d+)\s*$/.exec(d.form.extDoc); if (m) { try { localStorage.setItem(NO_STORE, String(Math.max(parseInt(localStorage.getItem(NO_STORE) || "0", 10) || 0, parseInt(m[1], 10)))); } catch (e) {} } }
         } catch (e) {
             d.createError = (e && e.message) || String(e);
@@ -1214,22 +1342,25 @@
             const merged = histMerge(histLoad(), remote.rows, cut);
             merged.forEach(r => { if (!r.by) r.by = me; });
             try { localStorage.setItem(HIST_STORE, JSON.stringify(merged)); if (cut) localStorage.setItem(CLEAR_STORE, cut); } catch (e) {}
-            const next = { user: me, clearedAt: cut, rows: merged };
-            if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows })) await cloudPut(drive, H, mine, next);
+            const mem = memMerge(memLoad(), remote.memory);
+            try { localStorage.setItem(MEM_STORE, JSON.stringify(mem)); } catch (e) {}
+            const next = { user: me, clearedAt: cut, rows: merged, memory: mem };
+            if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows, memory: remote.memory || {} })) await cloudPut(drive, H, mine, next);
             // The owner also sees what everybody else read and created.
             if (histOwner()) {
-                const others = []; let people = 0;
+                const others = []; let people = 0, othersMem = {};
                 const ls = await fetch("https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CLOUD_DIR) + ":/children?$select=name,file&$top=200", { headers: H, cache: "no-store" });
                 const files = ls.ok ? ((await ls.json()).value || []).filter(f => f.file && /\.json$/i.test(f.name) && f.name.toLowerCase() !== mine.toLowerCase()) : [];
                 for (const f of files) {
                     const who = f.name.replace(/\.json$/i, "");
-                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [] }); continue; }
                     const j = await cloudGet(drive, H, f.name);
+                    othersMem = memMerge(othersMem, j.memory);
+                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [], memory: j.memory || {} }); continue; }       // clearing the history keeps the remembered choices
                     const rows = j.rows.filter(r => r && r.ts && !(j.clearedAt && r.ts <= j.clearedAt));
                     if (rows.length) people++;
                     rows.forEach(r => { r.by = r.by || who; r.other = true; others.push(r); });
                 }
-                CLOUD.others = others; CLOUD.people = people;
+                CLOUD.others = others; CLOUD.people = people; CLOUD.othersMem = othersMem;
             }
             CLOUD.state = "on"; CLOUD.why = "";
         } catch (e) {
@@ -1433,7 +1564,7 @@
     }
 
     // ---- right: the draft order ----
-    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], rule: ["NO ACCOUNT", "oi-a"], none: ["NO MATCH", "oi-r"] };
+    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], rule: ["NO ACCOUNT", "oi-a"], remembered: ["REMEMBERED", "oi-b"], none: ["NO MATCH", "oi-r"] };
     const addrLine = a => [a.name, a.a1, a.a2, [a.city, a.state, a.pc].filter(Boolean).join(" ")].filter(Boolean).join(", ");
     function formHtml(d) {
         const f = d.form, ref = S.ref, ai = d.ai, c = ref.custByNo[f.custNo], ro = d.status === "created" ? " disabled" : "";
@@ -1473,7 +1604,10 @@
         h += row("Work Description", '<textarea class="oi-in w" data-f="work" rows="3" maxlength="' + LIMITS.work + '" placeholder="Delivery instructions; printed in Work Description on the order"' + ro + ">" + esc(f.work || "") + "</textarea>"
             + read("Delivery instructions read", ai.delivery_instructions || "none found"));
 
-        h += '<div style="margin-top:14px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:34%;">Customer wrote</th><th>Wiise item</th><th style="width:92px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
+        const nb = d.bought ? d.bought.lines.length : 0;
+        h += '<div class="oi-note" style="margin-top:12px;">' + (d.boughtNote === "loading" ? "Checking what this customer bought in the last " + HIST_MONTHS + " months…" : d.boughtNote ? esc(d.boughtNote)
+            : d.bought ? (nb ? "This customer's invoices for the last " + HIST_MONTHS + " months were checked: " + nb + " invoice line" + (nb === 1 ? "" : "s") + ". Matches are shown on the lines below." : "This customer has no invoices in the last " + HIST_MONTHS + " months.") : "") + "</div>";
+        h += '<div style="margin-top:6px;"><table class="oi-lines"><thead><tr><th style="width:26px;">#</th><th style="width:34%;">Customer wrote</th><th>Wiise item</th><th style="width:92px;">Qty</th><th style="width:26px;"></th></tr></thead><tbody>'
             + f.lines.map((l, i) => {
                 const it = ref.itemByNo[l.item], K = KINDS[l.kind], k = CONF[it ? l.conf : "none"] || CONF.none, at = ' data-line="' + i + '"';
                 const wrote1 = s => (s.code ? "<strong>" + esc(s.code) + "</strong><br>" : "") + esc(s.description) + "<br>Qty " + esc(s.quantity) + (s.unit ? " " + esc(s.unit) : "") + (s.unit_price > 0 ? " · " + aud(s.unit_price) + " each" : s.line_total > 0 ? " · " + aud(s.line_total) + " total" : "") + (s.material ? "<br>Material: " + esc(s.material) : "") + (s.note ? "<br><em>" + esc(s.note) + "</em>" : "");
@@ -1482,7 +1616,8 @@
                 let cell;
                 if (K) {
                     const alt = l.stock && ref.itemByNo[l.stock], needs = l.drawing && !l.touched, src = l.src || {};
-                    cell = kindSel + ' <span class="oi-chip oi-b">NEW ' + l.kind + "</span>" + (l.madeNo ? " <strong>" + esc(l.madeNo) + "</strong>" : "")
+                    const like = earlierLike(d, l);
+                    cell = kindSel + ' <span class="oi-chip oi-b">NEW ' + l.kind + "</span>" + (l.conf === "remembered" ? ' <span class="oi-chip oi-b">REMEMBERED</span>' : "") + (l.madeNo ? " <strong>" + esc(l.madeNo) + "</strong>" : "")
                         + '<input class="oi-in w' + ((l.desc || "").trim() && !needs ? "" : " bad") + '"' + at + ' data-lf="desc" style="display:block;" maxlength="' + DESC_MAX + '" placeholder="Description (what is to be ' + (K.one ? "made" : "bought") + ')" value="' + escA(l.desc) + '"' + ro + ">"
                         + '<input class="oi-in w"' + at + ' data-lf="desc2" maxlength="' + DESC2_MAX + '" style="display:block;margin-top:4px;" placeholder="Description 2 (material, finish, to suit…)" value="' + escA(l.desc2) + '"' + ro + ">"
                         + (needs ? '<div class="oi-note oi-needs" style="color:#c62828;font-weight:700;">Refers to a drawing: type the real details into the description.</div>' : "")
@@ -1494,11 +1629,17 @@
                         + '<div class="oi-note">' + (K.one ? "Cost and sell price are for the whole lot (quantity 1), ex GST." : "Cost and sell price are per " + esc((l.unit || "EACH").toLowerCase()) + ", ex GST.")
                         + (l.poPrice > 0 ? "<br>Price on the customer's order: <strong>" + (K.one && src.line_total > 0 && !(src.unit_price > 0) ? aud(l.poPrice) + " total" : aud(l.poEach) + " each" + (K.one ? " × " + esc(l.n) + " = " + aud(l.poPrice) : "")) + "</strong>" + (l.priceSrc === "po" ? " (used)" : " (not used; you typed another)") : "")
                         + (l.why ? "<br>" + esc(l.why) : "")
+                        + like.map((m, mi) => '<div style="margin-top:4px;padding:5px 8px;border-radius:6px;background:rgba(63,81,181,.08);">' + (m.same ? "<strong>Sold to this customer before:</strong> " : "<strong>Similar earlier item, for reference only:</strong> ")
+                            + "<strong>" + esc(m.x.item) + "</strong> · " + esc(dmy(m.x.date)) + (m.x.inv ? " · " + esc(m.x.inv) : "") + " · " + esc(m.x.desc + (m.x.desc2 ? " " + m.x.desc2 : ""))
+                            + "<br>cost " + (m.x.cost > 0 ? aud(m.x.cost) : "not entered") + " · sold " + aud(m.x.each) + (m.x.qty !== 1 ? " each × " + esc(m.x.qty) : "") + (m.x.disc > 0 ? " (after " + esc(m.x.disc) + "% discount)" : "")
+                            + (m.same && (m.pn !== (K.one ? l.n : 1)) ? "<br>For " + (K.one ? esc(l.n) + " off" : "one") + " that is cost " + (m.cost > 0 ? aud(m.cost) : "not entered") + ", sell " + aud(m.sell) : "")
+                            + (l.histUsed === m.x.item ? "<br><em>Cost and sell price were filled in from this.</em>" : (m.same && !ro ? ' <button class="oi-btn" data-act="usehist" data-i="' + i + '" data-k="' + mi + '">Use this cost and price</button>' : "")) + "</div>").join("")
                         + (alt ? '<br>Close stock item: <strong>' + esc(alt.no) + "</strong> " + esc(alt.name) + (ro ? "" : ' <button class="oi-btn" data-act="usestock" data-i="' + i + '">Use the stock item instead</button>') : "")
                         + (l.parts ? "<br>Combined from " + l.parts.length + " lines." + (ro ? "" : ' <button class="oi-btn" data-act="splitline" data-i="' + i + '">Split back into ' + l.parts.length + " lines</button>") : "") + "</div>";
                 } else {
                     cell = kindSel + '<span class="oi-sugwrap"><input class="oi-in w' + (it && !it.blocked ? "" : " bad") + '" data-sug="item" data-line="' + i + '" autocomplete="off" placeholder="Type an item number or words…" value="' + escA(l.item) + '"' + ro + "></span>"
-                        + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + esc(it ? l.why : "") + "</div>";
+                        + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + esc(it ? l.why : "")
+                        + (() => { const b = it && d.bought && d.bought.byItem[l.item]; return b ? "<br>Bought " + b.length + (b.length === 1 ? " time" : " times") + " in the last " + HIST_MONTHS + " months; last on " + esc(dmy(b[0].date)) + ": " + esc(b[0].qty) + " at " + aud(b[0].each) + " each" + (b[0].disc > 0 ? " (after " + esc(b[0].disc) + "% discount)" : "") : ""; })() + "</div>";
                 }
                 return "<tr><td>" + (i + 1) + '</td><td class="oi-wrote">' + wrote + "</td><td>" + cell + "</td>"
                     + "<td>" + (K && K.one ? '<input class="oi-in w" value="1" disabled><div class="oi-note">Always 1' + (l.parts ? "" : "; the " + esc(l.n) + " off is in the description") + "</div>"
@@ -1605,6 +1746,7 @@
         } else {
             d.form.custNo = no; d.form.custConf = "picked"; d.form.custWhy = "";
             await customerChanged(d, false);
+            applyMemory(d); applyBought(d);
             renderForm();
         }
     }
@@ -1633,6 +1775,8 @@
             if (k === "desc") { l.touched = true; l.cut = false; t.classList.toggle("bad", !t.value.trim()); const nd = t.closest("td").querySelector(".oi-needs"); if (nd) nd.remove(); }
             else if (k === "price") l.priceSrc = t.value.trim() ? "typed" : "";
             else if (k === "mult") l.multTouched = true;
+            else if (k === "cost") l.costTouched = true;
+            if ((k === "cost" || k === "mult") && l.priceSrc === "hist") l.priceSrc = "";       // your own cost or multiplier replaces last time's price
             if (k === "cost" || k === "mult" || (k === "price" && !t.value.trim())) { recalcPrice(l); const p = t.closest("tr").querySelector('[data-lf="price"]'); if (p && p !== t) p.value = l.price; }
         }
         else return;
@@ -1645,7 +1789,7 @@
         else if (t.dataset.att === "email") d.form.attachEmail = t.checked;
         else if (t.dataset.att != null) d.form.attach[+t.dataset.att] = t.checked;
         else if (t.tagName !== "SELECT") return;       // text, number and date boxes are handled as you type
-        else if (t.dataset.lf === "kind") { const l = d.form.lines[+t.dataset.line]; if (l) { setKind(l, t.value); if (!l.kind) { l.conf = d.form && S.ref.itemByNo[l.item] ? l.conf : "none"; } } }
+        else if (t.dataset.lf === "kind") { const l = d.form.lines[+t.dataset.line]; if (l) { setKind(l, t.value); l.conf = l.kind || S.ref.itemByNo[l.item] ? "picked" : "none"; l.why = ""; applyBought(d); } }
         else if (t.dataset.lf === "unit") { const l = d.form.lines[+t.dataset.line]; if (l) { l.unit = t.value; l.unitTouched = true; } }
         else if (t.dataset.f) d.form[t.dataset.f] = t.value;
         renderForm();
@@ -1670,6 +1814,7 @@
         else if (act === "rmline") { d.form.lines.splice(+b.dataset.i, 1); renderForm(); }
         else if (act === "addline") { d.form.lines.push({ src: null, item: "", qty: "", conf: "none", why: "", kind: "", desc: "", desc2: "", cost: "", mult: "", price: "", priceSrc: "", unit: "EACH", stock: "", drawing: false, touched: false }); renderForm(); }
         else if (act === "usestock") { const l = d.form.lines[+b.dataset.i]; if (l && l.stock) { setKind(l, ""); l.item = l.stock; l.conf = "picked"; l.why = ""; renderForm(); } }
+        else if (act === "usehist") { const l = d.form.lines[+b.dataset.i], m = l && earlierLike(d, l)[+b.dataset.k]; if (m) { useEarlier(l, m, false); renderForm(); } }
         else if (act === "combine") { combineLines(d.form, b.dataset.kind); renderForm(); }
         else if (act === "splitline") { splitLine(d.form, +b.dataset.i); renderForm(); }
         else if (act === "reread") { if (!demo() && !aiKey()) { openKeyDialog(); return; } d.form = null; d.createError = ""; d.status = "queued"; S.queue = S.queue.then(() => processDraft(d)); renderList(); renderReview(); }
@@ -1732,6 +1877,8 @@
         ],
         items: [["DFX150", "Demo flexible duct 150 mm x 6 m", "EACH"], ["DFX200", "Demo flexible duct 200 mm x 6 m", "EACH"], ["DFX250", "Demo flexible duct 250 mm x 6 m", "EACH"], ["DGR300", "Demo ceiling grille 300 x 300", "EACH"], ["DGR600", "Demo ceiling grille 600 x 600", "EACH"], ["DTP48", "Demo duct tape 48 mm silver", "ROLL"], ["DZK4", "Demo zone kit 4 zone", "EACH"]]
             .map(x => ({ no: x[0], name: x[1], unit: x[2], blocked: false, type: "Inventory" })),
+        bought: { D1001: [{ item: "SM0000900", desc: "3 off C/Box 345x345x125", desc2: "", date: "2026-11-12", inv: "PSI-DEMO-1", qty: 1, price: 90, disc: 0, each: 90, cost: 60 }, { item: "SM0000901", desc: "2 off C/Box 500x500x150", desc2: "", date: "2026-11-02", inv: "PSI-DEMO-2", qty: 1, price: 80, disc: 0, each: 80, cost: 50 },
+            { item: "DFX150", desc: "Demo flexible duct 150 mm x 6 m", desc2: "", date: "2026-11-20", inv: "PSI-DEMO-3", qty: 10, price: 30, disc: 20, each: 24, cost: 0 }, { item: "SP0000700", desc: "111x111 neck size, ECG", desc2: "", date: "2026-10-30", inv: "PSI-DEMO-4", qty: 4, price: 55, disc: 0, each: 55, cost: 30 }] },
         shipTos: { D1001: [{ code: "SITE1", name: "Northside Air Warehouse", a1: "7 Depot Court", a2: "", city: "THOMASTOWN", state: "VIC", pc: "3074" }, { code: "2", name: "Northside Air Pty Ltd", a1: "PICK UP", a2: "", city: "", state: "", pc: "" }] },
         read: d => ({ is_order: true, customer_name: "Northside Air", customer_abn: "", customer_contact: "Sam", customer_phone: "", po_number: "PO-4471", order_date: today(), delivery_date: today().slice(0, 8) + "28", delivery_date_as_written: "Required 28th",
             delivery_method: /loose/i.test(d.file.name) ? "pickup" : "delivery", ship_to: /site/i.test(d.file.name) ? { name: "Northside Air Warehouse", contact: "", phone: "", address_line1: "7 Depot Ct", address_line2: "", suburb: "Thomastown", state: "VIC", postcode: "3074" }
@@ -1756,5 +1903,5 @@
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
-    window.orderInbox = { kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
+    window.orderInbox = { memLoad: memLoad, memMerge: memMerge, applyMemory: applyMemory, earlierLike: earlierLike, loadBought: loadBought, kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi };
 })();
