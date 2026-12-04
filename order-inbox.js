@@ -1526,7 +1526,10 @@
             h += '<div class="oi-box oi-ok"><strong>' + esc(r.number) + "</strong>" + (r.demo ? " (demo only, nothing sent to Wiise)" : wiiseDocLinkHtml("Sales Order", r.number).replace("font-size:11px; opacity:0.7;", "font-size:15px; font-weight:700;")) + " created · " + r.lines.length + (r.lines.length === 1 ? " line" : " lines") + " · External Document No. " + esc(f.extDoc)
                 + "<br>" + r.lines.map(l => esc(l.item) + " × " + esc(l.q) + (l.unit ? " " + esc(l.unit) : "")).join(" · ")
                 + (r.newItems && r.newItems.length ? "<br><strong>New items created:</strong> " + r.newItems.map(x => "<strong>" + esc(x.no) + "</strong> " + esc(x.desc)).join(" · ") : "")
-                + r.lines.filter(l => l.kind).map(l => "<br>" + esc(l.item) + ": sell price " + aud(l.price) + (l.disc > 0 ? ' <strong style="color:#b26a00;">Wiise applied this customer\'s ' + esc(l.disc) + "% line discount, so the line is " + aud(l.net) + ". Remove the discount on the order if the price was meant to be net.</strong>" : "")).join("")
+                + r.lines.filter(l => l.kind).map(l => "<br>" + esc(l.item) + ": sell price " + aud(l.price)).join("")
+                // SM / TD / SP / SPU are always sold without a discount (Faik, 2026-12-04): a customer discount on one is a warning
+                + (r.lines.some(l => l.kind && l.disc > 0) ? '<div class="oi-box oi-err" style="margin:8px 0 0;"><strong>Discount warning.</strong> SM, TD, SP and SPU items are always sold without a discount, but Wiise applied this customer\'s line discount:<br>'
+                    + r.lines.filter(l => l.kind && l.disc > 0).map(l => "• <strong>" + esc(l.item) + "</strong>: " + esc(l.disc) + "% off " + aud(l.price) + ", so the line is " + aud(l.net) + " ex GST").join("<br>") + "<br>Open the order in Wiise and set Line Discount % to 0 on " + (r.lines.filter(l => l.kind && l.disc > 0).length === 1 ? "that line" : "those lines") + ".</div>" : "")
                 + (r.smNote ? '<div style="color:#8d6e00;margin-top:6px;">' + esc(r.smNote) + "</div>" : "")
                 + (r.assigned ? "<br>Assigned User ID: <strong>" + esc(r.assigned) + "</strong>" : "")
                 + (r.files.length ? "<br>Attached: " + r.files.map(esc).join(", ") : "")
