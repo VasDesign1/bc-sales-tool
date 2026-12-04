@@ -402,8 +402,9 @@
             if (l.parts) { l.parts.forEach(one); return; }
             if (!l.src) return;
             const k = memKey(l.src); if (!k) return;
-            if (KINDS[l.kind]) mine[k] = { kind: l.kind, desc: KINDS[l.kind].one ? stripCount(l.desc) : (l.desc || "").trim(), desc2: (l.desc2 || "").trim(), mult: l.mult, ts: ts, so: so, by: by };
-            else if (l.item) mine[k] = { kind: "", item: l.item, ts: ts, so: so, by: by };
+            const w = String(l.src.description || l.src.code || "").slice(0, 120);
+            if (KINDS[l.kind]) mine[k] = { kind: l.kind, desc: KINDS[l.kind].one ? stripCount(l.desc) : (l.desc || "").trim(), desc2: (l.desc2 || "").trim(), mult: l.mult, ts: ts, so: so, by: by, w: w };
+            else if (l.item) mine[k] = { kind: "", item: l.item, ts: ts, so: so, by: by, w: w };
         };
         f.lines.forEach(one);
         memSave(all);
@@ -414,8 +415,8 @@
         let n = 0;
         f.lines.forEach(l => {
             if (!l.src || l.parts || l.conf === "exact" || l.conf === "picked") return;
-            const m = mine[memKey(l.src)]; if (!m) return;
-            const when = "You chose this for the same wording on " + dmy(String(m.ts).slice(0, 10)) + (m.so ? " (" + m.so + ")" : "") + ".";
+            const m = mine[memKey(l.src)]; if (!m || m.del) return;
+            const when = m.set ? "You set this as the default for this wording on " + dmy(String(m.ts).slice(0, 10)) + "." :"You chose this for the same wording on " + dmy(String(m.ts).slice(0, 10)) + (m.so ? " (" + m.so + ")" : "") + ".";
             if (KINDS[m.kind]) {
                 // a line that points to a drawing keeps asking for its own details: last time's details were for another job
                 if (!l.drawing) { l.aiDesc = m.desc || l.aiDesc; l.aiDesc2 = m.desc2 || ""; l.touched = false; if (m.mult) { l.mult = String(m.mult); l.multTouched = true; } }
@@ -424,6 +425,99 @@
         });
         return n;
     }
+
+    // ---- Customer rule book (Faik, 2026-12-04) ----
+    // Each customer has their own rule book, because customers mean different things by the same
+    // words ("downjet" is the DV series for one customer and DJ for another). Three parts:
+    //   text    plain-English notes the AI must follow when it matches that customer's lines;
+    //   swaps   "always the DV item instead of the DJ item" (item-number prefixes), applied to every size;
+    //   defaults  "this exact wording -> this item", the remembered choices above, set by the
+    //             "Set as default" button on a line or when an order is created.
+    // Kept in this browser and in the person's SharePoint file next to the History; newest wins.
+    const RULE_STORE = "bcstOrderInboxRules", RULE_MAX = 4000;
+    const rulesLoad = () => { try { const v = JSON.parse(localStorage.getItem(RULE_STORE) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };
+    const rulesSave = m => { try { localStorage.setItem(RULE_STORE, JSON.stringify(m)); } catch (e) {} cloudSoon(); };
+    function rulesMerge(a, b) {
+        const out = {};
+        [a || {}, b || {}].forEach(src => Object.keys(src).forEach(c => { const v = src[c]; if (v && v.ts && (!out[c] || String(v.ts) > String(out[c].ts))) out[c] = v; }));
+        return out;
+    }
+    const rulesOf = custNo => {
+        const r = custNo && custNo !== NO_ACCOUNT_CUSTOMER ? rulesMerge(rulesLoad(), CLOUD.othersRules || {})[custNo] : null;
+        return { text: r ? String(r.text || "") : "", swaps: r ? (r.swaps || []).filter(s => s && s.from && s.to).map(s => ({ from: s.from, to: s.to })) : [] };
+    };
+    function rulesPut(custNo, text, swaps) {
+        const all = rulesLoad();
+        all[custNo] = { text: String(text || "").trim().slice(0, RULE_MAX), swaps: swaps.map(s => ({ from: s.from, to: s.to })), ts: new Date().toISOString(), by: histWho() };
+        rulesSave(all);
+    }
+    const memOf = custNo => { const m = memMerge(memLoad(), CLOUD.othersMem || {})[custNo] || {}; return Object.keys(m).filter(k => m[k] && !m[k].del).map(k => ({ k: k, m: m[k] })).sort((x, y) => String(y.m.ts).localeCompare(String(x.m.ts))); };
+    const rulesCount = custNo => { const r = rulesOf(custNo); return (r.text ? 1 : 0) + r.swaps.length + memOf(custNo).length; };
+    // What the AI is told for one customer.
+    const rulesForAi = custNo => {
+        const r = rulesOf(custNo), parts = [];
+        if (r.text) parts.push(r.text);
+        r.swaps.forEach(s => parts.push("Always choose the " + s.to + " item instead of the " + s.from + " item with the same rest of the item number (" + s.from + "150 becomes " + s.to + "150), whenever it is on the shortlist."));
+        return parts.join("\n");
+    };
+    // DJ150 with the rule DJ -> DV gives DV150, when that item exists.
+    const swapItem = (no, swaps) => {
+        const n = String(no || "").toUpperCase();
+        for (const s of swaps) { if (n.startsWith(s.from) && n.length > s.from.length) { const to = S.ref.itemByNo[s.to + String(no).slice(s.from.length)]; if (to && !to.blocked) return { it: to, s: s }; } }
+        return null;
+    };
+    // The item-number prefixes that differ between what the AI chose and what the checker chose:
+    // DJ150 -> DV150 gives { from: "DJ", to: "DV" }; null when the numbers do not share an ending.
+    function seriesOf(from, to) {
+        const a = String(from || "").toUpperCase(), b = String(to || "").toUpperCase();
+        if (!a || !b || a === b) return null;
+        let k = 0; while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++;
+        const fa = a.slice(0, a.length - k), fb = b.slice(0, b.length - k);
+        // only a change of series (letters): DFX200 -> DFX250 is another size, not another series
+        return k >= 1 && fa && fb && fa.length <= 10 && fb.length <= 10 && !/\d/.test(fa + fb) ? { from: fa, to: fb } : null;
+    }
+    // Items the rule books point to, added to a line's shortlist so the AI can choose them:
+    // the swapped partner of every shortlisted item, and items whose number starts with a code
+    // named in a rule book (written in capitals, "DV") and that carry one of the line's sizes.
+    function ruleShortlist(line, list, swaps, text) {
+        const out = [], has = it => out.includes(it);
+        list.forEach(it => { if (!has(it)) out.push(it); const hit = swaps.length ? swapItem(it.no, swaps) : null; if (hit && !has(hit.it) && !list.includes(hit.it)) out.push(hit.it); });
+        const toks = Array.from(new Set(String(text || "").match(/\b[A-Z][A-Z0-9]{1,7}\b/g) || []));
+        const nums = itemWords((line.code || "") + " " + (line.description || "")).filter(w => /^\d{2,}/.test(w));
+        if (toks.length && nums.length) {
+            let n = 0;
+            S.ref.items.forEach((it, i) => {
+                if (n >= 15 || it.blocked || ONE_OFF.test(it.no) || has(it)) return;
+                const no = it.no.toUpperCase();
+                if (toks.some(t => no.startsWith(t)) && nums.some(x => S.ref.tokens[i].has(x) || no.includes(x))) { out.push(it); n++; }
+            });
+        }
+        return out;
+    }
+    function applySwaps(d) {
+        const f = d.form; if (!f) return 0;
+        // a swap made for another customer's rule is taken back first (the customer was changed)
+        f.lines.forEach(l => { if (l.conf === "rulebook" && l.first != null) { l.item = l.first; l.conf = l.firstConf || "none"; l.why = l.firstWhy || ""; } });
+        const swaps = rulesOf(f.custNo).swaps; if (!swaps.length) return 0;
+        let n = 0;
+        f.lines.forEach(l => {
+            if (l.kind || !l.item || !l.src || l.parts || l.conf === "exact" || l.conf === "picked" || l.conf === "remembered") return;
+            const hit = swapItem(l.item, swaps); if (!hit) return;
+            l.item = hit.it.no; l.conf = "rulebook"; l.why = "Customer rule: always " + hit.s.to + " instead of " + hit.s.from + "."; n++;
+        });
+        return n;
+    }
+    // "Set as default" on one line: this customer's wording -> what the line holds now.
+    function memSetLine(custNo, l) {
+        const k = l.src && memKey(l.src); if (!k) return false;
+        const all = memLoad(), mine = (all[custNo] = all[custNo] || {}), base = { ts: new Date().toISOString(), so: "", by: histWho(), set: true, w: String(l.src.description || l.src.code || "").slice(0, 120) };
+        if (KINDS[l.kind]) mine[k] = Object.assign({ kind: l.kind, desc: KINDS[l.kind].one ? stripCount(l.desc) : (l.desc || "").trim(), desc2: (l.desc2 || "").trim(), mult: l.mult }, base);
+        else if (l.item && S.ref.itemByNo[l.item]) mine[k] = Object.assign({ kind: "", item: l.item }, base);
+        else return false;
+        memSave(all);
+        return true;
+    }
+    function memForget(custNo, k) { const all = memLoad(); (all[custNo] = all[custNo] || {})[k] = { del: true, ts: new Date().toISOString(), by: histWho() }; memSave(all); }
 
     // ---- What this customer bought before (posted invoices, last 3 months) ----
     // Stock lines show how often and at what price the customer bought the item. New SM / TD / SP / SPU
@@ -673,6 +767,8 @@
         "",
         "Trade wording: a \"starter collar\" is a \"starting collar\" (Wiise also writes S/Collar or S/C); a plain one has no damper, so do not choose a collar with a damper unless the customer asks for a damper. \"Soft duct\" is flexible duct. \"Egg grate\" is an eggcrate grille. Sizes written 450 x 450 appear in Wiise as 450.450. When the customer's wording mentions another product's code (for example \"cushion box to suit CDTBARAL\"), that code says what the ordered product must fit; it is not the ordered product. When a colour or finish is stated and no shortlist item has it, say so in the reason and use \"low\" or \"none\".",
         "",
+        "Customer rules: a customer candidate may carry \"rules\". They were written by Vic Air staff for that customer and say what that customer means by their own wording (for example which product series they always buy). When you choose that customer, follow its rules on every line, ahead of the general guidance here and ahead of your own reading of the wording; ignore the rules of candidates you did not choose. A rule can only pick among a line's shortlist: when the rule points to a product that is not on the shortlist, return an empty item_number with confidence \"none\" and say so in the reason. Whenever a rule decided or changed a line, start that line's reason with \"Customer rule:\".",
+        "",
         "kind: say what each line is. \"stock\" = a shortlist item is the same product, same type and exactly the same size; return its number in item_number. Every other line is a product that does not exist in Wiise yet and will be created as a new one-off item; kind then says which sort. \"SM\" = made to order by the sheet-metal team from galvanised steel or other sheet metal: cappings, cushion boxes, plenum boxes, ductwork, transitions, droppers, flashings, trays, blanking plates, anything made \"to suit\" another product; SM is the default for a fabrication when no lightweight material is named. \"TD\" = the same kind of fabrication in lightweight duct board: PIR, PUB, poly panel, ALP, Koolduct, foam, \"TD\", \"lightweight\". \"SP\" = a bought-in product that is not stocked: usually grilles, diffusers, registers and louvres in non-stock sizes, filters, fans, parts. \"SPU\" = only air-conditioning units and evaporative cooling units (split, ducted, cassette, indoor or outdoor units); a fan is SP, never SPU. For a non-stock kind, item_number may carry the nearest stock item when one is very close in type and size, as an alternative for the checker; otherwise leave it empty. confidence then rates how sure the kind is.",
         "",
         "new_description (non-stock kinds only, empty for stock): what has to be made or bought, in the customer's own words tidied up, WITHOUT the quantity, at most 85 characters. Keep every size and the material when stated. Shorten words sensibly when space is short (C/Box for cushion box, S/Collar, Galv, Ins., R/A, S/A). new_description_2: a second line for what does not fit or is secondary (material, finish, colour, \"to suit CDTBARAL\"), at most 50 characters, otherwise empty. needs_details: true when the product cannot be made or bought from the wording alone because it points to a drawing, sketch, photo, attachment or an \"as per ...\" reference without full sizes; the checker then has to type the details.",
@@ -794,16 +890,19 @@
             const cc = customerCandidates(ai, d.mail);
             const lines = ai.lines.map(l => ({ src: l, item: "", qty: l.quantity > 0 ? l.quantity : "", conf: "none", why: "", kind: "", desc: "", desc2: "", cost: "", mult: "", price: "", priceSrc: "", unit: "EACH", stock: "", drawing: false, touched: false }));
             const open = [];
+            // the rule books of the customers this could be: their items are put on the shortlists
+            const ccRules = cc.map(x => ({ no: x.c.no, ai: rulesForAi(x.c.no), r: rulesOf(x.c.no) })).filter(x => x.ai);
+            const ccSwaps = ccRules.reduce((a, x) => a.concat(x.r.swaps), []), ccText = ccRules.map(x => x.r.text).join("\n");
             lines.forEach((ln, i) => {
                 const c = itemCandidates(ln.src);
                 if (c.exact) { ln.item = c.exact.no; ln.conf = "exact"; ln.why = c.how === "code" ? "same code" : "code found in the description"; }
-                else open.push({ i: i, list: c.list });
+                else open.push({ i: i, list: ccRules.length ? ruleShortlist(ln.src, c.list, ccSwaps, ccText) : c.list });
             });
             let cust = { no: "", conf: "none", why: "" };
             if (cc.length || open.length) {
                 const ask = {
                     order: { customer_name: ai.customer_name, customer_abn: ai.customer_abn, sender: d.mail.fromName + " <" + d.mail.from + ">", ship_to_name: ai.ship_to.name },
-                    customer_candidates: cc.map(x => ({ number: x.c.no, name: x.c.name, suburb: x.c.city, signal: x.why })),
+                    customer_candidates: cc.map(x => { const rl = (ccRules.find(y => y.no === x.c.no) || {}).ai; return Object.assign({ number: x.c.no, name: x.c.name, suburb: x.c.city, signal: x.why }, rl ? { rules: rl } : {}); }),
                     lines: open.map(o => ({ index: o.i, written_code: lines[o.i].src.code, written_description: lines[o.i].src.description, unit: lines[o.i].src.unit,
                         shortlist: o.list.map(it => ({ number: it.no, description: it.name, base_unit: it.unit })) })),
                 };
@@ -815,6 +914,7 @@
                     const o = open.find(x => x.i === r.index);
                     if (!o) return;
                     const ln = lines[r.index], it = r.item_number ? o.list.find(x => x.no === r.item_number) : null;     // never accept a number that was not on the shortlist
+                    ln.byRule = /^\s*customer rule/i.test(r.reason || "");
                     if (!KINDS[r.kind]) { if (it) { ln.item = it.no; ln.conf = String(r.confidence || "low").toLowerCase(); ln.why = r.reason || ""; } return; }
                     // not a stock item: a new SM / TD / SP / SPU item, with the near stock item (if any) kept as an alternative
                     ln.conf = String(r.confidence || "low").toLowerCase(); ln.why = r.reason || "";
@@ -823,6 +923,7 @@
                 });
             }
             d.usd = usd;
+            lines.forEach(ln => { ln.first = ln.item; ln.firstConf = ln.conf; ln.firstWhy = ln.why; });      // what the reading itself chose, before rules and remembered choices
             // Nobody matched: the sender has no account with us, so the order goes on the no-account customer.
             if (!cust.no && S.ref.custByNo[NO_ACCOUNT_CUSTOMER] && !S.ref.custByNo[NO_ACCOUNT_CUSTOMER].blocked) {
                 cust = { no: NO_ACCOUNT_CUSTOMER, conf: "rule", why: "No account found for " + (ai.customer_name || d.mail.fromName || d.mail.from || "this sender") + ", so account " + NO_ACCOUNT_CUSTOMER + " is used. Change it if they do have an account." };
@@ -842,7 +943,7 @@
                 attach: d.mail.atts.map(a => !a.skip && !(a.cid && kindOf(a.name, a.mime, a.bytes) === "image")), attachEmail: !d.mail.loose,      // the email itself is always ticked, like the PO (Faik, 2026-12-03)
             };
             await customerChanged(d, true);
-            applyMemory(d); applyBought(d);
+            applyMemory(d); applySwaps(d); applyBought(d);
             d.status = "ready"; d.step = "";
             histRead(d, false);
         } catch (e) {
@@ -1208,7 +1309,7 @@
 #oiRoot .oi-box { padding: 10px 13px; border-radius: 8px; font-size: 13px; line-height: 1.5; margin-top: 10px; }
 #oiRoot .oi-ok { background: #e8f5e9; border: 1px solid #a5d6a7; color: #1b5e20; } #oiRoot .oi-warn { background: #fff8e1; border: 1px solid #ffd54f; color: #6d4c00; } #oiRoot .oi-err { background: #ffebee; border: 1px solid #ef9a9a; color: #b71c1c; }
 #oiRoot #oiForm { padding: 2px 16px 16px; } #oiRoot #oiSrc { padding: 10px 14px 14px; }
-#oiRoot .oi-btn { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+#oiRoot .oi-btn, #oiDlg .oi-btn { padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 #oiRoot .oi-btn:hover { background: rgba(63,81,181,.10); } #oiRoot .oi-btn.active { background: #3f51b5; border-color: #3f51b5; color: #fff; }
 #oiRoot .oi-c-ok { background: #2e7d32; color: #fff; } #oiRoot .oi-c-warn { background: #ef6c00; color: #fff; } #oiRoot .oi-c-bad { background: #c62828; color: #fff; }
 #oiRoot .oi-bulk { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; font-size: 12.5px; } #oiRoot .oi-bulk span { margin-right: auto; opacity: .8; }
@@ -1354,23 +1455,25 @@
             try { localStorage.setItem(HIST_STORE, JSON.stringify(merged)); if (cut) localStorage.setItem(CLEAR_STORE, cut); } catch (e) {}
             const mem = memMerge(memLoad(), remote.memory);
             try { localStorage.setItem(MEM_STORE, JSON.stringify(mem)); } catch (e) {}
-            const next = { user: me, clearedAt: cut, rows: merged, memory: mem };
-            if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows, memory: remote.memory || {} })) await cloudPut(drive, H, mine, next);
+            const rules = rulesMerge(rulesLoad(), remote.rules);
+            try { localStorage.setItem(RULE_STORE, JSON.stringify(rules)); } catch (e) {}
+            const next = { user: me, clearedAt: cut, rows: merged, memory: mem, rules: rules };
+            if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows, memory: remote.memory || {}, rules: remote.rules || {} })) await cloudPut(drive, H, mine, next);
             // The owner also sees what everybody else read and created.
             if (histOwner()) {
-                const others = []; let people = 0, othersMem = {};
+                const others = []; let people = 0, othersMem = {}, othersRules = {};
                 const ls = await fetch("https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CLOUD_DIR) + ":/children?$select=name,file&$top=200", { headers: H, cache: "no-store" });
                 const files = ls.ok ? ((await ls.json()).value || []).filter(f => f.file && /\.json$/i.test(f.name) && f.name.toLowerCase() !== mine.toLowerCase()) : [];
                 for (const f of files) {
                     const who = f.name.replace(/\.json$/i, "");
                     const j = await cloudGet(drive, H, f.name);
-                    othersMem = memMerge(othersMem, j.memory);
-                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [], memory: j.memory || {} }); continue; }       // clearing the history keeps the remembered choices
+                    othersMem = memMerge(othersMem, j.memory); othersRules = rulesMerge(othersRules, j.rules);
+                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [], memory: j.memory || {}, rules: j.rules || {} }); continue; }       // clearing the history keeps the remembered choices
                     const rows = j.rows.filter(r => r && r.ts && !(j.clearedAt && r.ts <= j.clearedAt));
                     if (rows.length) people++;
                     rows.forEach(r => { r.by = r.by || who; r.other = true; others.push(r); });
                 }
-                CLOUD.others = others; CLOUD.people = people; CLOUD.othersMem = othersMem;
+                CLOUD.others = others; CLOUD.people = people; CLOUD.othersMem = othersMem; CLOUD.othersRules = othersRules;
             }
             CLOUD.state = "on"; CLOUD.why = "";
         } catch (e) {
@@ -1657,7 +1760,7 @@
     }
 
     // ---- right: the draft order ----
-    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], rule: ["NO ACCOUNT", "oi-a"], remembered: ["REMEMBERED", "oi-b"], none: ["NO MATCH", "oi-r"] };
+    const CONF = { exact: ["CODE MATCH", "oi-g"], high: ["AI · SURE", "oi-g"], medium: ["AI · LIKELY", "oi-a"], low: ["AI · GUESS", "oi-a"], picked: ["YOU CHOSE", "oi-b"], rule: ["NO ACCOUNT", "oi-a"], remembered: ["REMEMBERED", "oi-b"], rulebook: ["CUSTOMER RULE", "oi-b"], none: ["NO MATCH", "oi-r"] };
     const addrLine = a => [a.name, a.a1, a.a2, [a.city, a.state, a.pc].filter(Boolean).join(" ")].filter(Boolean).join(", ");
     function formHtml(d) {
         const f = d.form, ref = S.ref, ai = d.ai, c = ref.custByNo[f.custNo], ro = d.status === "created" ? " disabled" : "";
@@ -1683,6 +1786,7 @@
         }
         let h = top + row("Customer", '<span class="oi-sugwrap"><input class="oi-in w' + (c ? "" : " bad") + '" data-sug="cust" autocomplete="off" placeholder="Type a customer name or number…" value="' + escA(c ? c.no + " · " + c.name : "") + '"' + ro + "></span>"
             + '<div class="oi-note"><span class="oi-chip ' + cc[1] + '">' + cc[0] + "</span> " + esc(c ? (f.custWhy || "") : "No customer matched; choose one.") + (c && c.blocked ? ' <strong style="color:#c62828;">Blocked in Wiise.</strong>' : "") + "</div>"
+            + (c && c.no !== NO_ACCOUNT_CUSTOMER ? (() => { const n = rulesCount(c.no); return '<div style="margin-top:5px;"><button class="oi-btn" data-act="rules" title="This customer\'s rule book: what they mean by their own wording, and the defaults you have set. The AI follows it on every order from them.">Customer rules' + (n ? " (" + n + ")" : "") + '</button> <span class="oi-note" style="display:inline;">' + (n ? "The AI follows this customer's rule book." : "No rules for this customer yet.") + "</span></div>"; })() : "")
             + read("Read from the email", [ai.customer_name, ai.customer_abn ? "ABN " + ai.customer_abn : "", ai.customer_contact].filter(Boolean).join(" · ")));
 
         h += row("External Document No.", '<input class="oi-in' + (f.extDoc.trim() ? "" : " bad") + '" data-f="extDoc" maxlength="' + LIMITS.extDoc + '" style="width:260px;" value="' + escA(f.extDoc) + '"' + ro + ">"
@@ -1722,11 +1826,14 @@
                 const wrote1 = s => (s.code ? "<strong>" + esc(s.code) + "</strong><br>" : "") + esc(s.description) + "<br>Qty " + esc(s.quantity) + (s.unit ? " " + esc(s.unit) : "") + (s.unit_price > 0 ? " · " + aud(s.unit_price) + " each" : s.line_total > 0 ? " · " + aud(s.line_total) + " total" : "") + (s.material ? "<br>Material: " + esc(s.material) : "") + (s.note ? "<br><em>" + esc(s.note) + "</em>" : "");
                 const wrote = l.src ? wrote1(l.src) : l.parts ? l.parts.map(p => (p.src ? wrote1(p.src) : "<em>added by you</em>")).join('<hr style="border:0;border-top:1px dashed rgba(128,128,128,.4);margin:5px 0;">') : "<em>added by you</em>";
                 const kindSel = '<select class="oi-in"' + at + ' data-lf="kind" style="margin-bottom:5px;"' + (ro || l.parts ? " disabled" : "") + '><option value="">Stock item</option>' + Object.keys(KINDS).map(x => '<option value="' + x + '"' + (l.kind === x ? " selected" : "") + ">" + KINDS[x].label + "</option>").join("") + "</select>";
+                // "Set as default": this customer's wording -> what the line holds now (Faik, 2026-12-04)
+                const defBtn = !ro && l.src && !l.parts && f.custNo && f.custNo !== NO_ACCOUNT_CUSTOMER && l.conf !== "remembered" && (K ? (l.desc || "").trim() : it && !it.blocked)
+                    ? ' <button class="oi-btn" data-act="setdef" data-i="' + i + '" title="Remember this for the customer: the next time they write the same thing, this is chosen straight away. You can also make it a rule for the whole series.">Set as default</button>' : "";
                 let cell;
                 if (K) {
                     const alt = l.stock && ref.itemByNo[l.stock], needs = l.drawing && !l.touched, src = l.src || {};
                     const like = earlierLike(d, l);
-                    cell = kindSel + ' <span class="oi-chip oi-b">NEW ' + l.kind + "</span>" + (l.conf === "remembered" ? ' <span class="oi-chip oi-b">REMEMBERED</span>' : "") + (l.madeNo ? " <strong>" + esc(l.madeNo) + "</strong>" : "")
+                    cell = kindSel + ' <span class="oi-chip oi-b">NEW ' + l.kind + "</span>" + (l.conf === "remembered" ? ' <span class="oi-chip oi-b">REMEMBERED</span>' : "") + (l.byRule ? ' <span class="oi-chip oi-b">CUSTOMER RULE</span>' : "") + defBtn + (l.madeNo ? " <strong>" + esc(l.madeNo) + "</strong>" : "")
                         + '<input class="oi-in w' + ((l.desc || "").trim() && !needs ? "" : " bad") + '"' + at + ' data-lf="desc" style="display:block;" maxlength="' + DESC_MAX + '" placeholder="Description (what is to be ' + (K.one ? "made" : "bought") + ')" value="' + escA(l.desc) + '"' + ro + ">"
                         + '<input class="oi-in w"' + at + ' data-lf="desc2" maxlength="' + DESC2_MAX + '" style="display:block;margin-top:4px;" placeholder="Description 2 (material, finish, to suit…)" value="' + escA(l.desc2) + '"' + ro + ">"
                         + (needs ? '<div class="oi-note oi-needs" style="color:#c62828;font-weight:700;">Refers to a drawing: type the real details into the description.</div>' : "")
@@ -1747,7 +1854,7 @@
                         + (l.parts ? "<br>Combined from " + l.parts.length + " lines." + (ro ? "" : ' <button class="oi-btn" data-act="splitline" data-i="' + i + '">Split back into ' + l.parts.length + " lines</button>") : "") + "</div>";
                 } else {
                     cell = kindSel + '<span class="oi-sugwrap"><input class="oi-in w' + (it && !it.blocked ? "" : " bad") + '" data-sug="item" data-line="' + i + '" autocomplete="off" placeholder="Type an item number or words…" value="' + escA(l.item) + '"' + ro + "></span>"
-                        + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + esc(it ? l.why : "")
+                        + '<div class="oi-note">' + (it ? esc(it.name) + (it.blocked ? ' <strong style="color:#c62828;">Blocked</strong>' : "") + "<br>" : "") + '<span class="oi-chip ' + k[1] + '">' + k[0] + "</span> " + (it && l.byRule && l.conf !== "rulebook" && l.conf !== "picked" ? '<span class="oi-chip oi-b">CUSTOMER RULE</span> ' : "") + esc(it ? l.why : "") + defBtn
                         + (() => { const b = it && d.bought && d.bought.byItem[l.item]; return b ? "<br>Bought " + b.length + (b.length === 1 ? " time" : " times") + " in the last " + HIST_MONTHS + " months; last on " + esc(dmy(b[0].date)) + ": " + esc(b[0].qty) + " at " + aud(b[0].each) + " each" + (b[0].disc > 0 ? " (after " + esc(b[0].disc) + "% discount)" : "") : ""; })() + "</div>";
                 }
                 return "<tr><td>" + (i + 1) + '</td><td class="oi-wrote">' + wrote + "</td><td>" + cell + "</td>"
@@ -1855,7 +1962,7 @@
         } else {
             d.form.custNo = no; d.form.custConf = "picked"; d.form.custWhy = "";
             await customerChanged(d, false);
-            applyMemory(d); applyBought(d);
+            applyMemory(d); applySwaps(d); applyBought(d);
             renderForm();
         }
     }
@@ -1924,6 +2031,8 @@
         else if (act === "addline") { d.form.lines.push({ src: null, item: "", qty: "", conf: "none", why: "", kind: "", desc: "", desc2: "", cost: "", mult: "", price: "", priceSrc: "", unit: "EACH", stock: "", drawing: false, touched: false }); renderForm(); }
         else if (act === "usestock") { const l = d.form.lines[+b.dataset.i]; if (l && l.stock) { setKind(l, ""); l.item = l.stock; l.conf = "picked"; l.why = ""; renderForm(); } }
         else if (act === "usehist") { const l = d.form.lines[+b.dataset.i], m = l && earlierLike(d, l)[+b.dataset.k]; if (m) { useEarlier(l, m, false); renderForm(); } }
+        else if (act === "rules") openRules(d.form.custNo);
+        else if (act === "setdef") askSetDefault(d, +b.dataset.i);
         else if (act === "combine") { combineLines(d.form, b.dataset.kind); renderForm(); }
         else if (act === "splitline") { splitLine(d.form, +b.dataset.i); renderForm(); }
         else if (act === "reread") { if (!demo() && !aiKey()) { openKeyDialog(); return; } d.form = null; d.createError = ""; d.status = "queued"; S.queue = S.queue.then(() => processDraft(d)); renderList(); renderReview(); }
@@ -1940,6 +2049,75 @@
             + '<div class="oi-btns">' + (aiKey() ? '<button class="btn btn-ghost" data-dlg="forget">Forget the saved key</button>' : "") + '<button class="btn btn-ghost" data-dlg="close">Cancel</button><button class="btn btn-primary" data-dlg="savekey">Save</button></div>');
         setTimeout(() => { const i = $("oiKeyIn"); if (i) i.focus(); }, 50);
     }
+    // ---- Customer rule book: the window and the "Set as default" question ----
+    const RULE_IN = 'style="padding:6px 8px;border:1px solid #9fa8da;border-radius:6px;box-sizing:border-box;font:inherit;"';
+    const codeIn = id => normCode(($(id) || {}).value || "").slice(0, 10);
+    function openRules(custNo) {
+        const c = S.ref && S.ref.custByNo[custNo]; if (!c || custNo === NO_ACCOUNT_CUSTOMER) return;
+        const r = rulesOf(custNo);
+        S.rulesEdit = { custNo: custNo, text: r.text, swaps: r.swaps };
+        drawRules();
+    }
+    function drawRules(msg) {
+        const e = S.rulesEdit; if (!e) return;
+        const c = S.ref.custByNo[e.custNo], defs = memOf(e.custNo), sub = 'style="margin:16px 0 4px;font-weight:700;"';
+        const itemName = no => (S.ref.itemByNo[no] || {}).name || "";
+        dlg("<h3>Rule book: " + esc(c.no + " · " + c.name) + "</h3>"
+            + "<div>These rules are only for this customer. The AI reads them every time it handles an order from them.</div>"
+            + "<div " + sub + ">1. Notes for the AI, in plain words</div>"
+            + '<textarea id="oiRuleText" rows="6" maxlength="' + RULE_MAX + '" ' + RULE_IN.replace('style="', 'style="width:100%;') + ' placeholder="For example:&#10;Downjet always means the DV series, never DJ.&#10;They always pick up.&#10;&quot;Collar&quot; means a starting collar with damper.">' + esc(e.text) + "</textarea>"
+            + '<div class="oi-note">Write item codes in capitals (DV, S10) so the tool can put those items in front of the AI.</div>'
+            + "<div " + sub + ">2. Always one series instead of another</div>"
+            + (e.swaps.length ? e.swaps.map((s, i) => '<div style="display:flex;gap:8px;align-items:center;margin:3px 0;">Always <strong>' + esc(s.to) + "</strong> instead of <strong>" + esc(s.from) + '</strong> <span class="oi-note" style="display:inline;">(' + esc(s.from) + "150 becomes " + esc(s.to) + '150, every size)</span><button class="oi-btn" data-dlg="ruleswaprm" data-i="' + i + '" style="margin-left:auto;">Remove</button></div>').join("") : '<div class="oi-note">None yet.</div>')
+            + '<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">Always <input id="oiSwapTo" ' + RULE_IN.replace('style="', 'style="width:90px;') + ' placeholder="DV" maxlength="10"> instead of <input id="oiSwapFrom" ' + RULE_IN.replace('style="', 'style="width:90px;') + ' placeholder="DJ" maxlength="10"> <button class="oi-btn" data-dlg="ruleswapadd">Add</button></div>'
+            + '<div class="oi-note">Type the start of the item numbers. It applies when the customer did not write an item code themselves and the other item exists in Wiise.</div>'
+            + "<div " + sub + ">3. Saved defaults (" + defs.length + ")</div>"
+            + (defs.length ? '<div style="max-height:190px;overflow-y:auto;border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:4px 8px;">' + defs.map(x => '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed rgba(128,128,128,.3);"><div>"' + esc(x.m.w || x.k) + '" → <strong>' + (KINDS[x.m.kind] ? "new " + esc(x.m.kind) + "</strong> " + esc(x.m.desc || "") : esc(x.m.item || "") + "</strong> " + esc(itemName(x.m.item)))
+                + '<br><span class="oi-note" style="display:inline;">' + (x.m.set ? "set as default" : "from order " + esc(x.m.so || "")) + " · " + esc(dmy(String(x.m.ts).slice(0, 10))) + '</span></div><button class="oi-btn" data-dlg="ruledefrm" data-k="' + escA(x.k) + '" style="margin-left:auto;">Remove</button></div>').join("") + "</div>"
+                : '<div class="oi-note">None yet. Use "Set as default" on a line, or create an order: the choices are kept.</div>')
+            + '<div class="oi-note">Removing a default takes effect straight away.</div>'
+            + (msg ? '<div style="margin-top:8px;color:#c62828;font-weight:700;">' + esc(msg) + "</div>" : "")
+            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">Cancel</button><button class="btn btn-primary" data-dlg="rulesave">Save rules</button></div>');
+    }
+    const rulesKeepText = () => { const t = $("oiRuleText"); if (t && S.rulesEdit) S.rulesEdit.text = t.value; };
+    function rulesApplied(custNo) {      // after a change: use it on the draft that is open
+        const d = cur(); if (!d || !d.form || d.status !== "ready" || d.form.custNo !== custNo) return 0;
+        const n = applySwaps(d); applyBought(d); renderForm(); return n;
+    }
+    function askSetDefault(d, i) {
+        const f = d.form, l = f.lines[i]; if (!l || !l.src) return;
+        const c = S.ref.custByNo[f.custNo]; if (!c || f.custNo === NO_ACCOUNT_CUSTOMER) { toast("Choose the customer first: defaults are kept per customer."); return; }
+        const ser = !l.kind && l.first && l.first !== l.item ? seriesOf(l.first, l.item) : null;
+        if (!ser) {
+            if (memSetLine(f.custNo, l)) { l.conf = "remembered"; l.why = "You set this as the default for this wording."; renderForm(); toast("Saved for " + c.name + ": the next time they write this, " + (l.kind ? "a new " + l.kind + " item" : l.item) + " is chosen."); }
+            return;
+        }
+        S.defAsk = { i: i };
+        const it = S.ref.itemByNo[l.item];
+        dlg("<h3>Set as default for " + esc(c.name) + "</h3>"
+            + "<div>The reading chose <strong>" + esc(l.first) + "</strong> and you changed it to <strong>" + esc(l.item) + "</strong>" + (it ? " (" + esc(it.name) + ")" : "") + ". What should be remembered for this customer?</div>"
+            + '<label class="oi-opt" style="display:block;margin-top:12px;"><input type="radio" name="oiDefKind" value="series" checked> <strong>The whole series:</strong> always <input id="oiSerTo" ' + RULE_IN.replace('style="', 'style="width:80px;') + ' maxlength="10" value="' + escA(ser.to) + '"> instead of <input id="oiSerFrom" ' + RULE_IN.replace('style="', 'style="width:80px;') + ' maxlength="10" value="' + escA(ser.from) + '">'
+            + '<div class="oi-note" style="margin-left:22px;">Every size: ' + esc(ser.from) + "200 becomes " + esc(ser.to) + "200 and so on, whenever that item exists in Wiise. The other lines of this order are changed now as well.</div></label>"
+            + '<label class="oi-opt" style="display:block;margin-top:10px;"><input type="radio" name="oiDefKind" value="line"> <strong>Only this wording:</strong> "' + esc(String(l.src.description || l.src.code || "").slice(0, 90)) + '" → ' + esc(l.item)
+            + '<div class="oi-note" style="margin-left:22px;">Used only when they write the same words again.</div></label>'
+            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">Cancel</button><button class="btn btn-primary" data-dlg="defsave">Save</button></div>');
+    }
+    function saveDefault() {
+        const d = cur(), q = S.defAsk; S.defAsk = null;
+        const l = d && d.form && q ? d.form.lines[q.i] : null; if (!l) { closeDlg(); return; }
+        const f = d.form, c = S.ref.custByNo[f.custNo], series = (document.querySelector('#oiDlg input[name="oiDefKind"]:checked') || {}).value === "series";
+        const from = codeIn("oiSerFrom"), to = codeIn("oiSerTo");
+        if (series && (!from || !to || from === to)) { S.defAsk = q; toast("Type the two different starts of the item numbers (for example DV instead of DJ)."); return; }
+        closeDlg();
+        memSetLine(f.custNo, l); l.conf = "remembered"; l.why = "You set this as the default for this wording.";
+        if (series) {
+            const r = rulesOf(f.custNo);
+            rulesPut(f.custNo, r.text, r.swaps.filter(s => s.from !== from).concat([{ from: from, to: to }]));
+            const n = rulesApplied(f.custNo);
+            toast("Saved for " + c.name + ": always " + to + " instead of " + from + "." + (n ? " " + n + " other line" + (n === 1 ? "" : "s") + " of this order changed too." : ""));
+        } else { renderForm(); toast("Saved for " + c.name + ": the next time they write this, " + l.item + " is chosen."); }
+    }
+
     async function confirmCreate(d) {
         if (problems(d).length) return;
         const who = await wiiseUser();
@@ -1960,7 +2138,27 @@
     function onDlgClick(e) {
         const b = e.target.closest("[data-dlg]"); if (!b) return;
         const a = b.dataset.dlg;
-        if (a === "close") { S.pending = null; S.docAsk = null; closeDlg(); }
+        if (a === "close") { S.pending = null; S.docAsk = null; S.defAsk = null; const was = S.rulesEdit; S.rulesEdit = null; closeDlg(); if (was) renderForm(); }
+        else if (a === "defsave") saveDefault();
+        else if (a === "ruleswaprm") { rulesKeepText(); S.rulesEdit.swaps.splice(+b.dataset.i, 1); drawRules(); }
+        else if (a === "ruleswapadd") {
+            rulesKeepText();
+            const from = codeIn("oiSwapFrom"), to = codeIn("oiSwapTo"), e = S.rulesEdit;
+            if (!from || !to || from === to) { drawRules("Type the two different starts of the item numbers, for example DV instead of DJ."); return; }
+            e.swaps = e.swaps.filter(s => s.from !== from).concat([{ from: from, to: to }]);
+            drawRules();
+        }
+        else if (a === "ruledefrm") { rulesKeepText(); memForget(S.rulesEdit.custNo, b.dataset.k); drawRules(); }
+        else if (a === "rulesave") {
+            rulesKeepText();
+            const e = S.rulesEdit, from = codeIn("oiSwapFrom"), to = codeIn("oiSwapTo");
+            if (from && to && from !== to) e.swaps = e.swaps.filter(s => s.from !== from).concat([{ from: from, to: to }]);       // typed but "Add" not pressed
+            rulesPut(e.custNo, e.text, e.swaps);
+            S.rulesEdit = null; closeDlg();
+            const n = rulesApplied(e.custNo), d = cur();
+            if (!n && d && d.form && d.form.custNo === e.custNo) renderForm();
+            toast("Rule book saved." + (n ? " " + n + " line" + (n === 1 ? "" : "s") + " of this order changed." : "") + " The AI uses the notes from the next read; press Read again to apply them to this email.");
+        }
         else if (a === "forget") { try { localStorage.removeItem(KEY_STORE); } catch (x) {} S.pending = null; closeDlg(); renderList(); }
         else if (a === "savekey") {
             const v = ($("oiKeyIn").value || "").trim();
