@@ -1405,12 +1405,56 @@
         } catch (e) { ROBOT.state = "off"; }
     }
     const docState = (r, k) => (r.docs && r.docs[k]) || null;
+
+    // ---- Order Confirmation without the robot (trial, Faik 2026-12-04) ----
+    // The page fetches the Order Confirmation PDF from Wiise (Microsoft's standard salesOrders(id)/pdfDocument)
+    // and sends it through the signed-in person's own Outlook mailbox (Microsoft Graph, Mail.Send).
+    // TRIAL RULE: the email goes FROM and TO MAIL_TRIAL_ONLY and nowhere else, never to the customer.
+    // Anyone else signed in is refused. Change this only when Faik says so.
+    const MAIL_SCOPES = ["https://graph.microsoft.com/Mail.Send"];
+    const MAIL_TRIAL_ONLY = "faiko@vicair.com.au";
+    const mailMe = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
+    async function mailToken() {
+        const acc = bcMsalInstance.getAllAccounts()[0];
+        if (!acc) throw new Error("You are not signed in.");
+        try { return (await bcMsalInstance.acquireTokenSilent({ scopes: MAIL_SCOPES, account: acc })).accessToken; } catch (e) { }
+        return (await bcMsalInstance.acquireTokenPopup({ scopes: MAIL_SCOPES, account: acc })).accessToken;      // one-off "send mail as you" approval
+    }
+    async function confirmPdf(so) {
+        const H = await hdr(), base = await apiBase();
+        const j = await (await fetch(base + "/salesOrders?$filter=" + encodeURIComponent("number eq '" + so + "'") + "&$select=id,number,customerName,email", { headers: H })).json();
+        const o = (j.value || [])[0];
+        if (!o) throw new Error("Sales order " + so + " was not found in Wiise.");
+        const r = await fetch(base + "/salesOrders(" + o.id + ")/pdfDocument/pdfDocumentContent", { headers: H });
+        if (!r.ok) throw new Error("Wiise did not give the PDF (" + r.status + ").");
+        const u8 = new Uint8Array(await r.arrayBuffer());
+        if (u8.length < 1000 || String.fromCharCode(u8[0], u8[1], u8[2], u8[3]) !== "%PDF") throw new Error("What Wiise sent back is not a PDF.");
+        return { b64: b64(u8), size: u8.length, cust: o.customerName || "", custEmail: o.email || "" };
+    }
+    const confirmSubject = so => "Vic Air Supplies - Sales Order " + so;
+    const confirmFile = so => "Sales Order " + so + ".pdf";
+    async function sendConfirmMail(so) {
+        const me = mailMe();
+        if (me !== MAIL_TRIAL_ONLY) throw new Error("Trial: only " + MAIL_TRIAL_ONLY + " can send, and you are signed in as " + (me || "nobody") + ".");
+        const token = await mailToken();                       // first, while the click still counts for the approval window
+        const pdf = await confirmPdf(so);
+        const body = "<p>Hi,</p><p>Please find attached the order confirmation for sales order <strong>" + esc(so) + "</strong>" + (pdf.cust ? " (" + esc(pdf.cust) + ")" : "") + ".</p>"
+            + '<p style="color:#8a5a00;"><strong>TRIAL from the Order Inbox tab.</strong> This email was sent only to ' + esc(MAIL_TRIAL_ONLY) + ". In real use it would go to the customer"
+            + (pdf.custEmail ? " at " + esc(pdf.custEmail) : " (no email address is on this order in Wiise)") + ".</p><p>Thanks,</p>";
+        const msg = { message: { subject: confirmSubject(so), body: { contentType: "HTML", content: body },
+            toRecipients: [{ emailAddress: { address: MAIL_TRIAL_ONLY } }],
+            attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: confirmFile(so), contentType: "application/pdf", contentBytes: pdf.b64 }] }, saveToSentItems: true };
+        if (msg.message.toRecipients.length !== 1 || msg.message.toRecipients[0].emailAddress.address !== MAIL_TRIAL_ONLY) throw new Error("Trial safety stop: wrong recipient.");
+        const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
+        if (!r.ok) { let t = ""; try { t = ((await r.json()).error || {}).message || ""; } catch (e) { } throw new Error("Outlook refused the email (" + r.status + "). " + t); }
+        return { state: "sent", to: MAIL_TRIAL_ONLY, attachment: confirmFile(so), detail: "Sent from " + me + " by the page (no robot). PDF " + Math.round(pdf.size / 1024) + " KB." + (pdf.custEmail ? " Customer address on the order: " + pdf.custEmail + " (not used)." : "") };
+    }
     function docButtons(r) {
         if (histState(r) !== "created" || !r.so) return "";
         return DOC_LIST.map(d => {
             const x = docState(r, d[0]), st = x ? x.state : "", busy = ROBOT.busy === r.so + "|" + d[0];
             const cls = busy ? "oi-d-busy" : st === "sent" ? "oi-d-sent" : st === "failed" ? "oi-d-fail" : st === "practice" ? "oi-d-prac" : "";
-            const tip = busy ? "The robot is working on it…" : st === "sent" ? "Sent " + when(x.at) + " to " + (x.to || "") + (x.by ? " by " + x.by : "") + ". Click to send again."
+            const tip = busy ? "Working on it…" : st === "sent" ? "Sent " + when(x.at) + " to " + (x.to || "") + (x.by ? " by " + x.by : "") + ". Click to send again."
                 : st === "practice" ? "Practice run " + when(x.at) + ": filled in for " + (x.to || "") + " and discarded, nothing sent. Click to run again." : st === "failed" ? "Failed " + when(x.at) + ": " + (x.detail || "") + " Click to try again." : "Not sent yet. Click to email the " + d[2] + ".";
             const mark = busy ? "…" : st === "sent" ? "✓" : st === "failed" ? "✕" : st === "practice" ? "○" : "+";
             return (r.other ? '<span class="oi-doc ' + cls + '" title="' + escA(tip) + '">' : '<button class="oi-doc ' + cls + '" data-act="doc" data-so="' + escA(r.so) + '" data-doc="' + d[0] + '" title="' + escA(tip) + '"' + (busy ? " disabled" : "") + ">") + mark + " " + d[1] + (r.other ? "</span>" : "</button>");
@@ -1420,6 +1464,19 @@
         const d = DOC_LIST.find(x => x[0] === doc), rec = histLoad().find(r => r.so === so); if (!d || !rec || ROBOT.busy) return;
         const x = docState(rec, doc);
         S.docAsk = { so: so, doc: doc };
+        if (doc === "confirm") {
+            const me = demo() ? MAIL_TRIAL_ONLY : mailMe(), ok = me === MAIL_TRIAL_ONLY;
+            dlg("<h3>Email the Order Confirmation for " + esc(so) + "?</h3><div><strong>" + esc(rec.cust || "") + "</strong> · " + esc(rec.ext || "")
+                + (x && x.state === "sent" ? '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:8px;">Already sent ' + esc(when(x.at)) + " to " + esc(x.to || "") + ". This sends it again.</div>" : "")
+                + '<table style="margin-top:10px;font-size:13px;border-collapse:collapse;"><tr><td style="padding:3px 12px 3px 0;opacity:.7;">From</td><td><strong>' + esc(me || "not signed in") + "</strong> (your own Outlook mailbox)</td></tr>"
+                + '<tr><td style="padding:3px 12px 3px 0;opacity:.7;">To</td><td><strong>' + esc(MAIL_TRIAL_ONLY) + "</strong></td></tr>"
+                + '<tr><td style="padding:3px 12px 3px 0;opacity:.7;">Subject</td><td>' + esc(confirmSubject(so)) + "</td></tr>"
+                + '<tr><td style="padding:3px 12px 3px 0;opacity:.7;">Attached</td><td>' + esc(confirmFile(so)) + " (fetched from Wiise now)</td></tr></table>"
+                + '<div class="oi-box oi-warn" style="padding:8px 11px;border-radius:7px;background:#fff8e1;border:1px solid #f0d58a;color:#5d4500;margin-top:10px;"><strong>Trial:</strong> this goes only from and to ' + esc(MAIL_TRIAL_ONLY) + ". <strong>Nothing is sent to the customer.</strong> No robot is used. The first time, Microsoft asks you to allow this page to send mail as you.</div>"
+                + (ok ? "" : '<div style="margin-top:8px;color:#c62828;"><strong>Only ' + esc(MAIL_TRIAL_ONLY) + " can send during the trial.</strong></div>") + "</div>"
+                + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button>' + (ok ? '<button class="btn btn-primary" data-dlg="docsend">Yes, send it to me</button>' : "") + "</div>");
+            return;
+        }
         robotCheck().then(() => {
             if (!S.docAsk || S.docAsk.so !== so || S.docAsk.doc !== doc) return;
             if (ROBOT.state !== "on") { dlg("<h3>The robot is not running</h3><div>Emailing documents from Wiise is done by the Order Inbox robot on this PC. Start it with the <strong>Order Inbox Robot</strong> shortcut on the Desktop, wait for its status page to say Running, then click again.<br><br>The first time Chrome may ask to let this page reach a program on this PC; choose Allow.</div>"
@@ -1438,11 +1495,12 @@
         let out;
         try {
             if (demo()) { await new Promise(r => setTimeout(r, 400)); out = { state: "practice", to: "demo@example.com", detail: "Demo: no robot was called." }; }
+            else if (doc === "confirm") out = await sendConfirmMail(so);
             else {
                 const r = await fetch(ROBOT_URL + "/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ so: so, doc: doc }) });
                 out = await r.json(); if (!r.ok) out = { state: "failed", detail: out.error || ("The robot answered " + r.status) };
             }
-        } catch (e) { out = { state: "failed", detail: "The robot on this PC could not be reached. Is its window still open?" }; }
+        } catch (e) { out = { state: "failed", detail: doc === "confirm" ? String((e && e.message) || e) : "The robot on this PC could not be reached. Is its window still open?" }; }
         ROBOT.busy = null;
         const all = histLoad(), rec = all.find(r => r.so === so);
         if (rec) { rec.docs = rec.docs || {}; rec.docs[doc] = { state: out.state || "failed", at: new Date().toISOString(), to: out.to || "", detail: String(out.detail || "").slice(0, 300), by: histWho(), file: out.attachment || "" }; histSave(all); }
