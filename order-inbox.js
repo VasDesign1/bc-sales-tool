@@ -416,7 +416,8 @@
         f.lines.forEach(l => {
             if (!l.src || l.parts || l.conf === "exact" || l.conf === "picked") return;
             const m = mine[memKey(l.src)]; if (!m || m.del) return;
-            const when = m.set ? "You set this as the default for this wording on " + dmy(String(m.ts).slice(0, 10)) + "." :"You chose this for the same wording on " + dmy(String(m.ts).slice(0, 10)) + (m.so ? " (" + m.so + ")" : "") + ".";
+            const who = byWord(m.by), Who = who === "you" ? "You" : who;
+            const when = m.set ? Who + " set this as the default for this wording on " + dmy(String(m.ts).slice(0, 10)) + "." : Who + " chose this for the same wording on " + dmy(String(m.ts).slice(0, 10)) + (m.so ? " (" + m.so + ")" : "") + ".";
             if (KINDS[m.kind]) {
                 // a line that points to a drawing keeps asking for its own details: last time's details were for another job
                 if (!l.drawing) { l.aiDesc = m.desc || l.aiDesc; l.aiDesc2 = m.desc2 || ""; l.touched = false; if (m.mult) { l.mult = String(m.mult); l.multTouched = true; } }
@@ -444,7 +445,7 @@
     }
     const rulesOf = custNo => {
         const r = custNo && custNo !== NO_ACCOUNT_CUSTOMER ? rulesMerge(rulesLoad(), CLOUD.othersRules || {})[custNo] : null;
-        return { text: r ? String(r.text || "") : "", swaps: r ? (r.swaps || []).filter(s => s && s.from && s.to).map(s => ({ from: s.from, to: s.to })) : [] };
+        return { text: r ? String(r.text || "") : "", swaps: r ? (r.swaps || []).filter(s => s && s.from && s.to).map(s => ({ from: s.from, to: s.to })) : [], ts: r ? r.ts || "" : "", by: r ? r.by || "" : "" };
     };
     function rulesPut(custNo, text, swaps) {
         const all = rulesLoad();
@@ -452,6 +453,10 @@
         rulesSave(all);
     }
     const memOf = custNo => { const m = memMerge(memLoad(), CLOUD.othersMem || {})[custNo] || {}; return Object.keys(m).filter(k => m[k] && !m[k].del).map(k => ({ k: k, m: m[k] })).sort((x, y) => String(y.m.ts).localeCompare(String(x.m.ts))); };
+    // Who changed a customer's rule book last (notes, series rules or saved defaults), and when.
+    const rulesLast = custNo => { let ts = "", by = ""; const r = rulesOf(custNo); if (r.ts) { ts = r.ts; by = r.by; } memOf(custNo).forEach(x => { if (String(x.m.ts) > ts) { ts = String(x.m.ts); by = x.m.by || ""; } }); return { ts: ts, by: by }; };
+    const dLocal = ts => { const d = new Date(ts); return isNaN(d) ? "" : String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear(); };
+    const byWord = by => (!by || by === histWho() ? "you" : String(by).split("@")[0]);
     const rulesCount = custNo => { const r = rulesOf(custNo); return (r.text ? 1 : 0) + r.swaps.length + memOf(custNo).length; };
     // What the AI is told for one customer.
     const rulesForAi = custNo => {
@@ -886,6 +891,7 @@
             }
             step(d, "Reading customers and items from Wiise…");
             await ensureRef();
+            try { await cloudLatest(60); } catch (e) {}        // rules somebody else added a minute ago count for this read
             const pack = aiContent(d.mail);
             d.notes = d.mail.notes.concat(pack.notes);
             step(d, "The AI is reading the email" + (d.mail.atts.some(a => !a.skip && !a.unread) ? " and attachments" : "") + "…");
@@ -1339,7 +1345,7 @@
         if (!root) return;
         const st = document.createElement("style"); st.textContent = CSS; document.head.appendChild(st);
         root.innerHTML = `
-<div class="panel"><div class="panel-header"><h2>Order Inbox</h2>
+<div class="panel"><div class="panel-header"><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;"><h2>Order Inbox</h2><button class="oi-btn" data-act="rulebooks" title="Every customer's rule book in one place. Anyone who uses the Order Inbox can see, add and change the rules, and the AI follows them for everybody.">Customer rule books</button></div>
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
     ${TEST_MODE ? '<span class="oi-chip oi-a" title="Until the tool is approved, every order is created with External Document No. FAIK TEST 1, 2, 3 …">TEST MODE · External Document No. = ' + esc(TEST_PREFIX) + 'n</span>' : ""}
     <span class="oi-sub" id="oiRefNote" style="margin:0;"></span>
@@ -1450,9 +1456,18 @@
         try { const j = await r.json(); if (j && Array.isArray(j.rows)) return j; } catch (e) {}
         return { clearedAt: "", rows: [] };
     }
-    async function cloudSync(ask, clearAll) {
-        if (demo() || !signedIn()) return;
-        if (CLOUD.running) { CLOUD.again = true; return; }
+    // One sync at a time; a call made while one is running waits for it and asks for one more pass.
+    function cloudSync(ask, clearAll) {
+        if (demo() || !signedIn()) return Promise.resolve();
+        if (CLOUD.running) { CLOUD.again = true; return CLOUD.promise || Promise.resolve(); }
+        return (CLOUD.promise = cloudSyncRun(ask, clearAll));
+    }
+    // The newest rule books and history from SharePoint, unless they were fetched in the last maxAgeSec seconds.
+    function cloudLatest(maxAgeSec) {
+        if (demo() || CLOUD.state !== "on" || Date.now() - (CLOUD.at || 0) < (maxAgeSec || 0) * 1000) return Promise.resolve();
+        return cloudSync(false);
+    }
+    async function cloudSyncRun(ask, clearAll) {
         CLOUD.running = true;
         try {
             const tok = await cloudToken(ask), H = { Authorization: "Bearer " + tok }, drive = await spDriveId(tok);
@@ -1468,8 +1483,9 @@
             try { localStorage.setItem(RULE_STORE, JSON.stringify(rules)); } catch (e) {}
             const next = { user: me, clearedAt: cut, rows: merged, memory: mem, rules: rules };
             if (JSON.stringify(next) !== JSON.stringify({ user: remote.user, clearedAt: remote.clearedAt || "", rows: remote.rows, memory: remote.memory || {}, rules: remote.rules || {} })) await cloudPut(drive, H, mine, next);
-            // The owner also sees what everybody else read and created.
-            if (histOwner()) {
+            // Tool-wide (Faik, 2026-12-08): everybody sees what everybody else read and created, and
+            // every customer's rule book. Each person still writes only their own file; newest wins.
+            {
                 const others = []; let people = 0, othersMem = {}, othersRules = {};
                 const ls = await fetch("https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CLOUD_DIR) + ":/children?$select=name,file&$top=200", { headers: H, cache: "no-store" });
                 const files = ls.ok ? ((await ls.json()).value || []).filter(f => f.file && /\.json$/i.test(f.name) && f.name.toLowerCase() !== mine.toLowerCase()) : [];
@@ -1477,14 +1493,14 @@
                     const who = f.name.replace(/\.json$/i, "");
                     const j = await cloudGet(drive, H, f.name);
                     othersMem = memMerge(othersMem, j.memory); othersRules = rulesMerge(othersRules, j.rules);
-                    if (clearAll) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [], memory: j.memory || {}, rules: j.rules || {} }); continue; }       // clearing the history keeps the remembered choices
+                    if (clearAll && histOwner()) { await cloudPut(drive, H, f.name, { user: who, clearedAt: cut, rows: [], memory: j.memory || {}, rules: j.rules || {} }); continue; }       // clearing the history keeps the remembered choices
                     const rows = j.rows.filter(r => r && r.ts && !(j.clearedAt && r.ts <= j.clearedAt));
                     if (rows.length) people++;
                     rows.forEach(r => { r.by = r.by || who; r.other = true; others.push(r); });
                 }
                 CLOUD.others = others; CLOUD.people = people; CLOUD.othersMem = othersMem; CLOUD.othersRules = othersRules;
             }
-            CLOUD.state = "on"; CLOUD.why = "";
+            CLOUD.state = "on"; CLOUD.why = ""; CLOUD.at = Date.now();
         } catch (e) {
             if (e && e.need) CLOUD.state = "need"; else { CLOUD.state = "error"; CLOUD.why = String((e && (e.errorMessage || e.message)) || e).slice(0, 160); console.warn("[Order Inbox] history sync:", e); }
         }
@@ -1492,13 +1508,13 @@
         renderHist();
         if (CLOUD.again) { CLOUD.again = false; cloudSync(false); }
     }
-    // What the History shows: your own rows, plus everybody else's for the owner.
+    // What the History shows: your own rows plus everybody else's.
     const histAll = () => (CLOUD.others.length ? histLoad().concat(CLOUD.others).sort((x, y) => String(y.ts).localeCompare(String(x.ts))) : histLoad());
     const cloudSoon = () => { if (CLOUD.state !== "on") return; clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(() => cloudSync(false), 1200); };
     function cloudNoteHtml() {
         if (demo()) return "Demo: the history is kept in this browser only.";
-        if (CLOUD.state === "on") return '<strong style="color:#2e7d32;">Saved in the tool\'s SharePoint folder.</strong> You see the same history from any PC or browser you sign in from.' + (histOwner() ? " You also see every other person's reads and orders here" + (CLOUD.people ? " (" + CLOUD.people + (CLOUD.people === 1 ? " other person so far)." : " other people so far).") : " (nobody else has used the tab yet).") : "");
-        if (CLOUD.state === "need") return '<strong style="color:#c62828;">The history is only in this browser so far.</strong> <button class="oi-btn" data-act="cloudon">Keep it in the tool</button> One-time Microsoft approval; after that it follows you to any PC.';
+        if (CLOUD.state === "on") return '<strong style="color:#2e7d32;">Saved in the tool\'s SharePoint folder.</strong> Everyone who uses the Order Inbox sees the whole history and the same customer rule books' + (CLOUD.people ? " (" + CLOUD.people + (CLOUD.people === 1 ? " other person has rows here so far)." : " other people have rows here so far).") : " (nobody else has used the tab yet).");
+        if (CLOUD.state === "need") return '<strong style="color:#c62828;">Your history and rule changes are only in this browser so far, and you do not see other people\'s.</strong> <button class="oi-btn" data-act="cloudon">Keep it in the tool</button> One-time Microsoft approval; after that everyone shares one history and one set of rule books.';
         if (CLOUD.state === "error") return '<strong style="color:#c62828;">The history could not be saved to SharePoint just now</strong> (' + esc(CLOUD.why) + '). It is safe in this browser. <button class="oi-btn" data-act="cloudon">Try again</button>';
         return "Checking your saved history…";
     }
@@ -2024,6 +2040,7 @@
         const act = b.dataset.act, d = cur();
         if (act === "pick") $("oiFile").click();
         else if (act === "key") openKeyDialog();
+        else if (act === "rulebooks") openRuleBooks();
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
         else if (act === "hist") { if (e.target.closest("a")) return; S.histOpen = S.histOpen === b.dataset.ts ? null : b.dataset.ts; renderHistBody(); }
         else if (act === "sel") { e.stopPropagation(); const x = S.drafts.find(v => v.id === +b.dataset.id); if (x) x.sel = !!b.checked; renderList(); }
@@ -2061,18 +2078,52 @@
     // ---- Customer rule book: the window and the "Set as default" question ----
     const RULE_IN = 'style="padding:6px 8px;border:1px solid #9fa8da;border-radius:6px;box-sizing:border-box;font:inherit;"';
     const codeIn = id => normCode(($(id) || {}).value || "").slice(0, 10);
-    function openRules(custNo) {
+    function openRules(custNo, back) {
         const c = S.ref && S.ref.custByNo[custNo]; if (!c || custNo === NO_ACCOUNT_CUSTOMER) return;
-        const r = rulesOf(custNo);
-        S.rulesEdit = { custNo: custNo, text: r.text, swaps: r.swaps };
-        drawRules();
+        const show = () => { const r = rulesOf(custNo); S.rulesEdit = { custNo: custNo, text: r.text, swaps: r.swaps, back: !!back }; drawRules(); };
+        // someone else may have changed this rule book a minute ago: get the newest before editing
+        if (!demo() && CLOUD.state === "on" && Date.now() - (CLOUD.at || 0) > 20000) { dlg("<h3>Rule book: " + esc(c.no + " · " + c.name) + "</h3><div>Getting the latest rules…</div>"); cloudLatest(20).then(show, show); }
+        else show();
+    }
+    // ---- All rule books in one window (Faik, 2026-12-08): pick any customer, see / add / change ----
+    function ruleBookRows(q) {
+        const ref = S.ref; if (!ref) return [];
+        if (q.trim()) return sugSearch("cust", q).filter(c => c.no !== NO_ACCOUNT_CUSTOMER);
+        const nos = new Set(Object.keys(rulesMerge(rulesLoad(), CLOUD.othersRules || {})).concat(Object.keys(memMerge(memLoad(), CLOUD.othersMem || {}))));
+        return Array.from(nos).map(no => ref.custByNo[no]).filter(c => c && c.no !== NO_ACCOUNT_CUSTOMER && rulesCount(c.no) > 0).sort((a, b) => a.name.localeCompare(b.name));
+    }
+    function ruleBooksListHtml() {
+        const q = S.rbQ || "", rows = ruleBookRows(q);
+        if (!rows.length) return '<div class="oi-note" style="padding:10px 2px;">' + (q.trim() ? "No customer matches that." : "No customer has rules yet. Search for a customer above to start their rule book.") + "</div>";
+        return rows.map(c => { const n = rulesCount(c.no), last = n ? rulesLast(c.no) : null;
+            return '<div style="display:flex;gap:10px;align-items:center;padding:7px 2px;border-bottom:1px dashed rgba(128,128,128,.3);"><div><strong>' + esc(c.no + " · " + c.name) + '</strong><br><span class="oi-note" style="display:inline;">' + (n ? n + (n === 1 ? " rule" : " rules") + (last && last.ts ? " · last changed by " + esc(byWord(last.by)) + " on " + esc(dLocal(last.ts)) : "") : "No rules yet") + '</span></div><button class="oi-btn" data-dlg="rbopen" data-c="' + escA(c.no) + '" style="margin-left:auto;">' + (n ? "Open" : "Start rule book") + "</button></div>"; }).join("");
+    }
+    function drawRuleBooks() {
+        S.rbOpen = true;
+        const n = ruleBookRows("").length;
+        dlg("<h3>Customer rule books</h3>"
+            + "<div>One rule book per customer, shared by everyone who uses the Order Inbox. Anyone can add or change a rule, and the AI follows it on every order from that customer, whoever reads the email.</div>"
+            + (!demo() && CLOUD.state !== "on" ? '<div style="margin-top:8px;color:#c62828;font-weight:700;">You are not connected to the shared rule books yet: press "Keep it in the tool" under the History first. Until then you see and change only the rules kept in this browser.</div>' : "")
+            + '<input id="oiRbQ" ' + RULE_IN.replace('style="', 'style="width:100%;margin-top:12px;') + ' placeholder="Search any customer by name or number…" autocomplete="off" value="' + escA(S.rbQ || "") + '">'
+            + '<div class="oi-note" id="oiRbHint" style="margin-top:8px;">' + (n ? n + (n === 1 ? " customer has" : " customers have") + " rules so far. Search above for any other customer." : "") + "</div>"
+            + '<div id="oiRbList" style="max-height:46vh;overflow-y:auto;margin-top:4px;">' + ruleBooksListHtml() + "</div>"
+            + '<div class="oi-btns"><button class="btn btn-primary" data-dlg="close">Close</button></div>');
+        const i = $("oiRbQ");
+        if (i) { i.addEventListener("input", () => { S.rbQ = i.value; const l = $("oiRbList"); if (l) l.innerHTML = ruleBooksListHtml(); const h = $("oiRbHint"); if (h) h.style.display = i.value.trim() ? "none" : ""; }); setTimeout(() => i.focus(), 50); }
+    }
+    function openRuleBooks() {
+        S.rbQ = "";
+        ensureRef().then(() => { drawRuleBooks(); cloudLatest(20).then(() => { if (S.rbOpen && !S.rulesEdit && $("oiRbList")) $("oiRbList").innerHTML = ruleBooksListHtml(); }); })
+            .catch(e => toast("Customers could not be read from Wiise: " + (e.message || e)));
     }
     function drawRules(msg) {
         const e = S.rulesEdit; if (!e) return;
         const c = S.ref.custByNo[e.custNo], defs = memOf(e.custNo), sub = 'style="margin:16px 0 4px;font-weight:700;"';
         const itemName = no => (S.ref.itemByNo[no] || {}).name || "";
         dlg("<h3>Rule book: " + esc(c.no + " · " + c.name) + "</h3>"
-            + "<div>These rules are only for this customer. The AI reads them every time it handles an order from them.</div>"
+            + "<div>These rules are only for this customer. Everyone who uses the Order Inbox sees them, and the AI reads them every time it handles an order from this customer.</div>"
+            + (() => { const last = rulesLast(e.custNo); return last.ts ? '<div class="oi-note">Last changed by ' + esc(byWord(last.by)) + " on " + esc(dLocal(last.ts)) + ".</div>" : ""; })()
+            + (!demo() && CLOUD.state !== "on" ? '<div style="margin-top:6px;color:#c62828;font-weight:700;">Not connected to the shared rule books yet (press "Keep it in the tool" under the History): a change made now stays in this browser.</div>' : "")
             + "<div " + sub + ">1. Notes for the AI, in plain words</div>"
             + '<textarea id="oiRuleText" rows="6" maxlength="' + RULE_MAX + '" ' + RULE_IN.replace('style="', 'style="width:100%;') + ' placeholder="For example:&#10;Downjet always means the DV series, never DJ.&#10;They always pick up.&#10;&quot;Collar&quot; means a starting collar with damper.">' + esc(e.text) + "</textarea>"
             + '<div class="oi-note">Write item codes in capitals (DV, S10) so the tool can put those items in front of the AI.</div>'
@@ -2086,7 +2137,7 @@
                 : '<div class="oi-note">None yet. Use "Set as default" on a line, or create an order: the choices are kept.</div>')
             + '<div class="oi-note">Removing a default takes effect straight away.</div>'
             + (msg ? '<div style="margin-top:8px;color:#c62828;font-weight:700;">' + esc(msg) + "</div>" : "")
-            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">Cancel</button><button class="btn btn-primary" data-dlg="rulesave">Save rules</button></div>');
+            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">' + (e.back ? "Back to all rule books" : "Cancel") + '</button><button class="btn btn-primary" data-dlg="rulesave">Save rules</button></div>');
     }
     const rulesKeepText = () => { const t = $("oiRuleText"); if (t && S.rulesEdit) S.rulesEdit.text = t.value; };
     function rulesApplied(custNo) {      // after a change: use it on the draft that is open
@@ -2147,7 +2198,8 @@
     function onDlgClick(e) {
         const b = e.target.closest("[data-dlg]"); if (!b) return;
         const a = b.dataset.dlg;
-        if (a === "close") { S.pending = null; S.docAsk = null; S.defAsk = null; const was = S.rulesEdit; S.rulesEdit = null; closeDlg(); if (was) renderForm(); }
+        if (a === "close") { S.pending = null; S.docAsk = null; S.defAsk = null; const was = S.rulesEdit; S.rulesEdit = null; if (was && was.back) { drawRuleBooks(); renderForm(); return; } S.rbOpen = false; closeDlg(); if (was) renderForm(); }
+        else if (a === "rbopen") openRules(b.dataset.c, true);
         else if (a === "defsave") saveDefault();
         else if (a === "ruleswaprm") { rulesKeepText(); S.rulesEdit.swaps.splice(+b.dataset.i, 1); drawRules(); }
         else if (a === "ruleswapadd") {
@@ -2163,10 +2215,10 @@
             const e = S.rulesEdit, from = codeIn("oiSwapFrom"), to = codeIn("oiSwapTo");
             if (from && to && from !== to) e.swaps = e.swaps.filter(s => s.from !== from).concat([{ from: from, to: to }]);       // typed but "Add" not pressed
             rulesPut(e.custNo, e.text, e.swaps);
-            S.rulesEdit = null; closeDlg();
+            S.rulesEdit = null; if (e.back) drawRuleBooks(); else closeDlg();
             const n = rulesApplied(e.custNo), d = cur();
             if (!n && d && d.form && d.form.custNo === e.custNo) renderForm();
-            toast("Rule book saved." + (n ? " " + n + " line" + (n === 1 ? "" : "s") + " of this order changed." : "") + " The AI uses the notes from the next read; press Read again to apply them to this email.");
+            toast("Rule book saved." + (n ? " " + n + " line" + (n === 1 ? "" : "s") + " of this order changed." : "") + (d && d.form && d.form.custNo === e.custNo ? " The AI uses the notes from the next read; press Read again to apply them to this email." : " The AI follows it from the next email read for this customer."));
         }
         else if (a === "forget") { try { localStorage.removeItem(KEY_STORE); } catch (x) {} S.pending = null; closeDlg(); renderList(); }
         else if (a === "savekey") {
@@ -2215,7 +2267,10 @@
         if (!allowed()) return;
         build();
         renderList(); renderHist();
-        if (!S.cloudStarted && !demo() && signedIn()) { S.cloudStarted = true; cloudSync(false); }
+        if (!S.cloudStarted && !demo() && signedIn()) {
+            S.cloudStarted = true; cloudSync(false);
+            setInterval(() => { const r = $("oiRoot"); if (r && r.offsetParent && document.visibilityState === "visible") cloudLatest(170); }, 180000);
+        }
         if (!$("oiReview").innerHTML) renderReview();
         ensureRef().then(renderList).catch(e => { const n = $("oiRefNote"); if (n) n.textContent = "Customers and items could not be read from Wiise: " + (e.message || e); });
     };
