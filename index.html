@@ -17996,9 +17996,9 @@ function staffActivityAllowed() { return STAFF_ACTIVITY_VIEWERS.has(currentSignI
 // Finance view (P&L tab + Overview reconciliation rows): Faik, Michael,
 // Daniel and Shane — approved by Faik 2026-10-03. Nobody else.
 const FINANCE_VIEWERS = [RESTRICTED_NAV_OWNER, "michaelc@vicair.com.au", "danielw@vicair.com.au", "shanec@vicair.com.au"];
-const PNL_VIEWERS = new Set(FINANCE_VIEWERS);
+const PNL_VIEWERS = new Set([...FINANCE_VIEWERS, "peterw@vicair.com.au"]);   // Peter W added by Faik, 2026-12-08 (P&L + reconciliation rows only, not Export)
 // Overview reconciliation rows: the same four people as the P&L tab.
-const SRECON_VIEWERS = new Set(FINANCE_VIEWERS);
+const SRECON_VIEWERS = new Set(PNL_VIEWERS);
 // Export button + menu (export.js): four people only — Faik, Michael,
 // Daniel, Shane (Faik, 2026-11-10, after his own trial). Nobody else.
 const EXPORT_VIEWERS = new Set([...FINANCE_VIEWERS, "coreyb@vicair.com.au"]);   // Corey added by Faik, 2026-11-11 (Export only, not the Finance tabs)
