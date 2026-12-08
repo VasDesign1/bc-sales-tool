@@ -747,6 +747,52 @@
         if (!t || !t.idToken) throw new Error("Your Microsoft sign-in could not be confirmed. Refresh the page and sign in again.");
         return t.idToken;
     }
+    // ---- The owner's own test key (2026-12-09). A switch in the Order Inbox and the AI Bot, shown to the owner only:
+    // "relay" (the normal way) or "my test key". The key is typed by the owner into this page and kept only in this
+    // browser (localStorage); it is never in the code, in SharePoint or sent anywhere but to the Claude API itself.
+    // While a tab is on the test key, its AI calls go straight to Claude and skip the relay, its cap and its tally. ----
+    const TKEY = "bcstAiTestKey", TMODE = "bcstAiMode_", TK = { open: "", msg: "" };
+    const isOwner = () => { try { return currentSignInName() === RESTRICTED_NAV_OWNER; } catch (e) { return false; } };
+    const testKey = () => { try { return localStorage.getItem(TKEY) || ""; } catch (e) { return ""; } };
+    const aiMode = tab => { try { return !demo() && isOwner() && testKey() && localStorage.getItem(TMODE + tab) === "test" ? "test" : "relay"; } catch (e) { return "relay"; } };
+    async function aiClient(Anthropic, tab, relayUrl) {
+        if (aiMode(tab) === "test") return new Anthropic({ apiKey: testKey(), dangerouslyAllowBrowser: true });
+        return new Anthropic({ baseURL: relayUrl, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await relayToken() }, dangerouslyAllowBrowser: true });
+    }
+    function aiSwitchHtml(tab, btn) {
+        if (demo() || !isOwner()) return "";
+        const has = !!testKey(), m = aiMode(tab), t = ' data-tab="' + tab + '"';
+        let h = '<span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12.5px;">'
+            + '<select data-aikey="mode"' + t + ' style="padding:4px 6px;border-radius:6px;" title="Which key this tab uses for the AI. Relay = the normal way, with its monthly limit. My test key = your own key kept in this browser; the relay, its limit and its count are skipped. Only you see this switch."><option value="relay">AI: relay</option><option value="test"' + (m === "test" ? " selected" : "") + (has ? "" : " disabled") + ">AI: my test key" + (has ? "" : " (not set)") + "</option></select>"
+            + (m === "test" ? '<span style="background:#e65100;color:#fff;border-radius:10px;padding:2px 8px;font-weight:700;font-size:11px;">TEST KEY</span>' : "")
+            + '<button type="button" class="' + btn + '" data-aikey="edit"' + t + ">" + (has ? "Change test key" : "Set test key") + "</button>";
+        if (TK.open === tab) h += '<input type="password" data-aikey="input" autocomplete="new-password" spellcheck="false" placeholder="Paste the test key here" style="width:230px;padding:5px 8px;border-radius:6px;border:1px solid rgba(120,130,170,.6);">'
+            + '<button type="button" class="' + btn + '" data-aikey="save"' + t + ">Save</button>" + (has ? '<button type="button" class="' + btn + '" data-aikey="remove"' + t + ">Remove key</button>" : "") + '<button type="button" class="' + btn + '" data-aikey="cancel"' + t + ">Cancel</button>"
+            + (TK.msg ? '<span style="color:#c62828;">' + TK.msg + "</span>" : "");
+        return h + "</span>";
+    }
+    // Fills a holder with the switch; left alone when nothing changed, so a key being typed is not wiped.
+    function aiSwitchFill(el, tab, btn) { if (!el) return; const h = aiSwitchHtml(tab, btn); if (el.__h !== h) { el.__h = h; el.innerHTML = h; } }
+    const aiModeChanged = () => { try { window.dispatchEvent(new CustomEvent("bcst-ai-mode")); } catch (e) {} };
+    function aiKeyAct(el, ev) {
+        const a = el.dataset.aikey, tab = el.dataset.tab;
+        try {
+            if (a === "mode") { if (ev.type !== "change") return; localStorage.setItem(TMODE + tab, el.value === "test" && testKey() ? "test" : "relay"); }
+            else if (ev.type !== "click") return;
+            else if (a === "edit") { TK.open = TK.open === tab ? "" : tab; TK.msg = ""; }
+            else if (a === "cancel") { TK.open = ""; TK.msg = ""; }
+            else if (a === "remove") { localStorage.removeItem(TKEY); localStorage.removeItem(TMODE + "inbox"); localStorage.removeItem(TMODE + "bot"); TK.open = ""; TK.msg = ""; }
+            else if (a === "save") {
+                const inp = el.parentNode.querySelector('[data-aikey="input"]'), v = String((inp && inp.value) || "").trim();
+                if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(v)) { TK.msg = "That does not look like a Claude API key (it starts with sk-ant-)."; }
+                else { localStorage.setItem(TKEY, v); localStorage.setItem(TMODE + tab, "test"); TK.open = ""; TK.msg = ""; }
+            } else return;
+        } catch (e) { TK.msg = "This browser would not keep the key."; }
+        aiModeChanged();
+    }
+    ["click", "change"].forEach(t => document.addEventListener(t, ev => { const el = ev.target && ev.target.closest && ev.target.closest("[data-aikey]"); if (el && el.dataset.aikey !== "input") aiKeyAct(el, ev); }));
+    window.addEventListener("bcst-ai-mode", () => renderAiUse());
+
     // This month's spend, from the relay: { cap, total, you: { usd, reads }, users (list owner only) }.
     async function relayUsage() {
         if (demo() || !signedIn()) return;
@@ -759,6 +805,8 @@
     }
     function renderAiUse() {
         const el = $("oiKeyBtn"); if (!el) return;
+        aiSwitchFill($("oiAiSwitch"), "inbox", "oi-btn");
+        if (aiMode("inbox") === "test") { el.style.color = "#e65100"; el.textContent = "AI: your test key"; el.title = "Reading uses your own test key from this browser. The relay, its monthly limit and its count are not used."; return; }
         const u = S.aiUse;
         if (demo()) { el.textContent = "AI (demo: not used)"; el.title = ""; return; }
         if (!u) { el.textContent = "AI reading…"; el.title = "Checking the AI relay"; return; }
@@ -835,7 +883,7 @@
 
     async function callAi(system, content, schema, maxTokens) {
         const Anthropic = await sdk();
-        const client = new Anthropic({ baseURL: RELAY_URL, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await relayToken() }, dangerouslyAllowBrowser: true });
+        const client = await aiClient(Anthropic, "inbox", RELAY_URL), onTest = aiMode("inbox") === "test";
         let res;
         try {
             res = await client.beta.messages.create({
@@ -849,6 +897,7 @@
                 messages: [{ role: "user", content: content }],
             });
         } catch (e) {
+            if (onTest && Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("Claude did not accept your test key. Check it under Change test key, or switch back to the relay.");
             if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI relay did not accept the request: " + apiMsg(e));
             if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error(apiMsg(e));
             if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or its limit is reached. Wait a minute and press Read again.");
@@ -1417,7 +1466,7 @@
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
     ${TEST_MODE ? '<span class="oi-chip oi-a" title="Until the tool is approved, every order is created with External Document No. FAIK TEST 1, 2, 3 …">TEST MODE · External Document No. = ' + esc(TEST_PREFIX) + 'n</span>' : ""}
     <span class="oi-sub" id="oiRefNote" style="margin:0;"></span>
-    <button class="oi-btn" data-act="key" id="oiKeyBtn">AI reading…</button>
+    <button class="oi-btn" data-act="key" id="oiKeyBtn">AI reading…</button><span id="oiAiSwitch"></span>
   </div></div>
   <div class="oi-drop" id="oiDrop">
     <b>Drag customer emails here</b>
@@ -1750,7 +1799,7 @@
         let rec = d.hid ? all.find(r => r.hid === d.hid) : null;
         if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: 0, reads: 0, so: "", lines: [], failed: [], files: [], by: histWho(), demo: demo() }; all.unshift(rec); }
         if (rec.state === "created") return;
-        rec.reads = (rec.reads || 0) + 1; rec.usd = (rec.usd || 0) + (d.usdRun || 0);
+        rec.reads = (rec.reads || 0) + 1; rec.usd = (rec.usd || 0) + (d.usdRun || 0); if (aiMode("inbox") === "test") rec.testKey = true;
         rec.state = failed ? "failed" : "read"; rec.error = failed ? String(d.error || "").slice(0, 300) : "";
         rec.subject = (d.mail && d.mail.subject) || d.file.name; rec.from = (d.mail && (d.mail.fromName || d.mail.from)) || "";
         if (f) {
@@ -1763,7 +1812,7 @@
         const f = d.form, r = d.result, c = S.ref.custByNo[f.custNo] || {}, st = (d.shipTos || []).find(x => x.code === f.shipCode);
         const all = histLoad();
         let rec = d.hid ? all.find(x => x.hid === d.hid) : null;
-        if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: d.usd || 0, reads: 1 }; all.unshift(rec); }
+        if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: d.usd || 0, reads: 1 }; if (aiMode("inbox") === "test") rec.testKey = true; all.unshift(rec); }
         Object.assign(rec, {
             state: "created", error: "", created: new Date().toISOString(), so: r.number, ext: f.extDoc, po: f.poRead, custNo: f.custNo, cust: c.name || "", date: f.date, loc: f.loc,
             ship: f.shipMode === "default" ? "Customer's own address" + (addrLine(c) ? " · " + addrLine(c) : "") : f.shipMode === "code" ? "Ship-to " + f.shipCode + (st ? " · " + addrLine(st) : "") : "Custom · " + addrLine(f.ship),
@@ -1868,7 +1917,7 @@
             };
             return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '" title="' + (open ? "Click to close the details" : "Click to open the details") + '">' + cols.map(c => cell[c.k]()).join("") + "</tr>"
                 + (open ? '<tr class="oi-histd"><td colspan="' + cols.length + '"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
-                    + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
+                    + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd) + (r.testKey ? " (your test key)" : "")
                     + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
                     + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + (r.ext ? " · <strong>External Doc. No.:</strong> " + esc(r.ext) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
                     + (r.ship ? "<br><strong>Deliver to:</strong> " + esc(r.ship) : "") + (r.work ? "<br><strong>Work Description:</strong> " + esc(r.work) : "")
@@ -2459,5 +2508,5 @@
     };
     window.orderInbox = { ruleShortlist: ruleShortlist, inchMm: inchMm, memLoad: memLoad, memMerge: memMerge, applyMemory: applyMemory, earlierLike: earlierLike, loadBought: loadBought, kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi,
         // Shared with the AI Bot tab (ai-bot.js), so both tabs talk to Wiise and the AI relay the same way.
-        kit: { hdr: hdr, apiBase: apiBase, odBase: odBase, q: q, getAll: getAll, errText: errText, wiiseNewItem: wiiseNewItem, wiiseUser: wiiseUser, relayToken: relayToken, sdk: sdk, apiMsg: apiMsg, demo: demo, allowed: allowed, today: today, aud: aud, nz: nz, RELAY_URL: RELAY_URL, MODEL: MODEL, PRICE_IN: PRICE_IN, PRICE_OUT: PRICE_OUT, ROBOT_URL: ROBOT_URL, NO_ACCOUNT_CUSTOMER: NO_ACCOUNT_CUSTOMER, ONE_OFF: ONE_OFF, DESC_MAX: DESC_MAX, DESC2_MAX: DESC2_MAX } };
+        kit: { hdr: hdr, apiBase: apiBase, odBase: odBase, q: q, getAll: getAll, errText: errText, wiiseNewItem: wiiseNewItem, wiiseUser: wiiseUser, relayToken: relayToken, aiClient: aiClient, aiMode: aiMode, aiSwitchFill: aiSwitchFill, sdk: sdk, apiMsg: apiMsg, demo: demo, allowed: allowed, today: today, aud: aud, nz: nz, RELAY_URL: RELAY_URL, MODEL: MODEL, PRICE_IN: PRICE_IN, PRICE_OUT: PRICE_OUT, ROBOT_URL: ROBOT_URL, NO_ACCOUNT_CUSTOMER: NO_ACCOUNT_CUSTOMER, ONE_OFF: ONE_OFF, DESC_MAX: DESC_MAX, DESC2_MAX: DESC2_MAX } };
 })();

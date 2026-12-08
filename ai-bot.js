@@ -363,7 +363,7 @@
         st = st || S;
         if (!st.cust || !st.log.some(e => e.t === "me")) return;
         histPut({ id: st.id, at: st.at, end: new Date().toISOString(), by: me(), custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
-            quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, calls: st.calls, said: st.log.filter(e => e.t === "me").length,
+            quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, key: st.testKey ? "test" : "relay", calls: st.calls, said: st.log.filter(e => e.t === "me").length,
             log: st.log.map(slim), staff: st.staff });
     }
 
@@ -642,7 +642,8 @@
     async function callModel() {
         if (demo()) return demoModel();
         const k = K(), Anthropic = await k.sdk();
-        const client = new Anthropic({ baseURL: BOT_RELAY, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await k.relayToken() }, dangerouslyAllowBrowser: true });
+        const client = await k.aiClient(Anthropic, "bot", BOT_RELAY), onTest = k.aiMode("bot") === "test";
+        if (onTest) S.testKey = true;
         let res;
         try {
             res = await client.beta.messages.create({
@@ -659,6 +660,8 @@
             });
         } catch (e) {
             if (Anthropic.NotFoundError && e instanceof Anthropic.NotFoundError) throw new Error("The AI Bot's own relay is not answering as expected. Nothing was charged.");
+            if (onTest && Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("Claude did not accept your test key. Check it under Change test key, or switch back to the relay.");
+            if (onTest && Anthropic.APIConnectionError && e instanceof Anthropic.APIConnectionError) throw new Error("Claude could not be reached with your test key. Check the connection and send your message again.");
             if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI relay did not accept the request: " + k.apiMsg(e));
             if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error(k.apiMsg(e));
             if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or its limit is reached. Wait a minute and send your message again.");
@@ -851,9 +854,10 @@
         if (built && $("abMain")) return;
         const root = $("abRoot"); if (!root) return;
         if (!$("abCss")) { const st = document.createElement("style"); st.id = "abCss"; st.textContent = CSS; document.head.appendChild(st); }
-        root.innerHTML = '<div class="ab-head"><h2>AI Bot</h2><span class="ab-chip">TRIAL · ONLY YOU</span><span id="abCust"></span><span style="flex:1"></span><span id="abCost" class="ab-sub" style="margin:0"></span><button class="ab-btn" data-ab="restart" id="abRestart" style="display:none">Start again</button></div>'
+        root.innerHTML = '<div class="ab-head"><h2>AI Bot</h2><span class="ab-chip">TRIAL · ONLY YOU</span><span id="abCust"></span><span style="flex:1"></span><span id="abAiSwitch"></span><span id="abCost" class="ab-sub" style="margin:0"></span><button class="ab-btn" data-ab="restart" id="abRestart" style="display:none">Start again</button></div>'
             + '<div id="abEnd"></div><div id="abMain"></div><div id="abHist"></div>';
         root.addEventListener("click", onClick);
+        window.addEventListener("bcst-ai-mode", () => draw());
         root.addEventListener("input", onInput);
         root.addEventListener("keydown", onKey);
         built = true;
@@ -913,8 +917,10 @@
         const c = S.cust;
         $("abCust").innerHTML = c ? '<span class="ab-chip ' + (c.cash ? "ab-a" : "ab-n") + '">' + esc(c.no) + " · " + esc(c.name) + (c.cash ? " · NO ACCOUNT" : "") + "</span>" : "";
         $("abRestart").style.display = c ? "" : "none";
-        $("abCost").textContent = demo() ? "Demo: no AI used" : (c ? "This chat: US$" + S.usd.toFixed(2) + " · " : "") + (USE ? (USE.error ? USE.error : "AI Bot this month: US$" + (USE.total || 0).toFixed(2) + (USE.cap ? " of US$" + USE.cap : "")) : "");
-        $("abCost").style.color = USE && USE.error ? "#c62828" : "";
+        const onTest = K().aiMode("bot") === "test";
+        K().aiSwitchFill($("abAiSwitch"), "bot", "ab-btn");
+        $("abCost").textContent = demo() ? "Demo: no AI used" : (c ? "This chat: US$" + S.usd.toFixed(2) + " · " : "") + (onTest ? "your test key, relay not used" : USE ? (USE.error ? USE.error : "AI Bot this month: US$" + (USE.total || 0).toFixed(2) + (USE.cap ? " of US$" + USE.cap : "")) : "");
+        $("abCost").style.color = onTest ? "#e65100" : USE && USE.error ? "#c62828" : "";
         if (!$("abHist").innerHTML) drawHist();
         $("abEnd").innerHTML = S.ending ? '<div class="ab-end"><span>Quote <b>' + esc(S.quote.number) + '</b> is still in Wiise. Delete it as well?</span><button class="ab-btn ab-main" data-ab="end-del">Delete the quote and start again</button><button class="ab-btn" data-ab="end-keep">Keep the quote and start again</button><button class="ab-btn" data-ab="end-cancel">Cancel</button></div>' : "";
         if (!c) {
@@ -957,13 +963,13 @@
             + (all.length ? '<button class="ab-btn" data-ab="hist-xl">Export to Excel</button><button class="ab-btn" data-ab="hist-clear">' + (HV.clear === 1 ? "Press again to clear everything" : "Clear history") + "</button>" : "") + "</div>"
             + (HIST.state === "error" ? '<div class="ab-sub" style="color:#c62828">' + esc(HIST.why) + "</div>" : "")
             + (all.length ? '<table class="ab-h"><thead><tr><th>When</th><th>Customer</th><th>Quote</th><th>Order</th><th class="ab-r">Total incl. GST</th><th class="ab-r">Messages</th><th class="ab-r">AI calls</th><th class="ab-r">AI cost</th></tr></thead><tbody>'
-                + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || "") + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + "</td></tr>"
+                + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || "") + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + (r.key === "test" ? ' <span class="ab-chip ab-a">TEST KEY</span>' : "") + "</td></tr>"
                     + (HV.open[r.id] ? '<tr><td colspan="8" class="ab-open"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(entryHtml).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
                         + (r.staff && r.staff.length ? '<div class="ab-staff"><b>What happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
                 + "</tbody></table>" : '<div class="ab-sub" style="margin:0">' + (HIST.state === "loading" ? "Reading the history from SharePoint…" : "No chats yet. Every chat is listed here with what it cost.") + "</div>") + "</div>";
     }
     function histExport() {
-        const rows = histLoad().map(r => ({ When: when(r.at), "Customer No.": r.custNo, Customer: r.custName, "No account": r.cash ? "Yes" : "", Quote: r.quote, Order: r.order, "Total incl. GST": r.total || "", Messages: r.said || 0, "AI calls": r.calls || 0, "AI cost US$": num(r.usd), By: r.by,
+        const rows = histLoad().map(r => ({ When: when(r.at), "Customer No.": r.custNo, Customer: r.custName, "No account": r.cash ? "Yes" : "", Quote: r.quote, Order: r.order, "Total incl. GST": r.total || "", Messages: r.said || 0, "AI calls": r.calls || 0, "AI cost US$": num(r.usd), Key: r.key === "test" ? "Test key" : "Relay", By: r.by,
             Conversation: (r.log || []).map(e => e.t === "me" ? "CUSTOMER: " + e.text : e.t === "bot" ? "BOT: " + e.text : e.t === "quote" ? "[quote " + e.q.quote_number + " shown, " + money(e.q.total_inc_gst) + " incl. GST]" : "[" + (e.text || "") + "]").join("\n").slice(0, 32000) }));
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "AI Bot history", "AI Bot history " + K().today());
     }
