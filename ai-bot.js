@@ -19,9 +19,9 @@
    every document come from Wiise through the tools below.
 
    Shares its Wiise plumbing with order-inbox.js (orderInbox.kit). The AI is
-   reached through the same relay worker but on its own door ("/aibot"),
-   which uses the AI Bot's OWN key and keeps its OWN monthly tally, apart
-   from the Order Inbox (Faik, 2026-12-09).
+   reached through the AI Bot's OWN relay worker (cloudflare/ai-bot-relay.js):
+   its own key, its own budget, its own tally, nothing shared with the
+   Order Inbox relay (Faik, 2026-12-09).
 
    Product guide: the catalogue PDF, cut into single pages with an index
    (ai-bot-dev/catalogue_build.py), sits in SharePoint beside the tool's
@@ -47,7 +47,7 @@
         SPU: { name: "unit (special order)", mult: 1.1, one: false },
     };
 
-    const RELAY_DOOR = "/aibot";         // the relay's AI Bot door: its own key, its own tally
+    const BOT_RELAY = "https://ai-bot-relay.gym-tracker-ai.workers.dev";   // the AI Bot's own relay worker
     // US$ per million tokens, Claude Opus 5.5: fresh input, cached input re-read, cached input written, output.
     const PRICE = { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 };
     const CAT_DIR = () => SP_CONFIG.folder + "/ai-bot-catalogue";
@@ -568,7 +568,7 @@
     async function callModel() {
         if (demo()) return demoModel();
         const k = K(), Anthropic = await k.sdk();
-        const client = new Anthropic({ baseURL: k.RELAY_URL + RELAY_DOOR, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await k.relayToken() }, dangerouslyAllowBrowser: true });
+        const client = new Anthropic({ baseURL: BOT_RELAY, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await k.relayToken() }, dangerouslyAllowBrowser: true });
         let res;
         try {
             res = await client.beta.messages.create({
@@ -584,12 +584,12 @@
                 messages: S.msgs,
             });
         } catch (e) {
-            if (Anthropic.NotFoundError && e instanceof Anthropic.NotFoundError) throw new Error("The AI Bot's own door is not open in the relay yet (the relay worker needs the new code and the AI Bot key). Nothing was charged.");
+            if (Anthropic.NotFoundError && e instanceof Anthropic.NotFoundError) throw new Error("The AI Bot's own relay is not answering as expected. Nothing was charged.");
             if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI relay did not accept the request: " + k.apiMsg(e));
             if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error(k.apiMsg(e));
             if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or its limit is reached. Wait a minute and send your message again.");
             if (Anthropic.BadRequestError && e instanceof Anthropic.BadRequestError) throw new Error("The AI service would not take the request (" + k.apiMsg(e) + ").");
-            if (Anthropic.APIConnectionError && e instanceof Anthropic.APIConnectionError) throw new Error("The AI service could not be reached. Check the connection and send your message again.");
+            if (Anthropic.APIConnectionError && e instanceof Anthropic.APIConnectionError) throw new Error("The AI Bot's relay could not be reached. If it has not been set up in Cloudflare yet, that is why; otherwise check the connection and send your message again.");
             throw new Error("The AI did not answer: " + String((e && e.message) || e).slice(0, 220));
         }
         const u = res.usage || {};
@@ -601,10 +601,10 @@
     async function relayUse() {
         if (demo()) return;
         try {
-            const k = K(), r = await fetch(k.RELAY_URL + RELAY_DOOR + "/usage", { headers: { "x-vicair-token": await k.relayToken() } });
+            const k = K(), r = await fetch(BOT_RELAY + "/usage", { headers: { "x-vicair-token": await k.relayToken() } });
             const j = await r.json();
-            USE = r.ok && j.door === "aibot" ? j : { error: r.status === 404 || r.ok ? "The AI Bot's own key is not set up in the relay yet." : ((j.error || {}).message || "The relay could not be read.") };
-        } catch (e) { USE = { error: "The AI relay could not be reached." }; }
+            USE = r.ok && j.door === "aibot" ? j : { error: (j.error || {}).message || "The AI Bot relay did not answer as expected." };
+        } catch (e) { USE = { error: "The AI Bot's own relay is not set up yet." }; }
         draw();
     }
 
