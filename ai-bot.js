@@ -838,6 +838,11 @@
 #abRoot table.ab-h tr.ab-hr { cursor: pointer; }
 #abRoot table.ab-h tr.ab-hr:hover td { background: rgba(120,130,170,.1); }
 #abRoot table.ab-h .ab-r { text-align: right; white-space: nowrap; }
+#abRoot .ab-hist { overflow: hidden; }
+#abRoot table.ab-h { table-layout: auto; }
+#abRoot table.ab-h td.ab-open { white-space: normal; padding: 0; }
+#abRoot .ab-talk, #abRoot .ab-talk td, #abRoot .ab-talk th { white-space: normal; overflow-wrap: anywhere; }
+#abRoot .ab-talk .ab-b { max-width: 78%; }
 #abRoot .ab-talk { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 14px; max-height: 520px; overflow-y: auto; overscroll-behavior: contain; }
 #abRoot .ab-end { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #e65100; border-radius: 9px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 `;
@@ -953,7 +958,7 @@
             + (HIST.state === "error" ? '<div class="ab-sub" style="color:#c62828">' + esc(HIST.why) + "</div>" : "")
             + (all.length ? '<table class="ab-h"><thead><tr><th>When</th><th>Customer</th><th>Quote</th><th>Order</th><th class="ab-r">Total incl. GST</th><th class="ab-r">Messages</th><th class="ab-r">AI calls</th><th class="ab-r">AI cost</th></tr></thead><tbody>'
                 + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || "") + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + "</td></tr>"
-                    + (HV.open[r.id] ? '<tr><td colspan="8"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(entryHtml).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
+                    + (HV.open[r.id] ? '<tr><td colspan="8" class="ab-open"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(entryHtml).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
                         + (r.staff && r.staff.length ? '<div class="ab-staff"><b>What happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
                 + "</tbody></table>" : '<div class="ab-sub" style="margin:0">' + (HIST.state === "loading" ? "Reading the history from SharePoint…" : "No chats yet. Every chat is listed here with what it cost.") + "</div>") + "</div>";
     }
