@@ -1336,6 +1336,18 @@
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
 #oiDlg .oi-card { background: #fff; color: #222; border-radius: 12px; padding: 22px 26px; width: min(640px, 94vw); max-height: 90vh; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.35); font-size: 13.5px; line-height: 1.55; }
 #oiDlg h3 { font-size: 18px; color: #1a237e; margin: 0 0 10px; }
+#oiDlg .oi-card { overscroll-behavior: contain; }
+#oiDlg .oi-card.oi-wide { width: min(1500px, 96vw); height: 92vh; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; font-size: 14px; }
+#oiDlg .oi-wide h3 { font-size: 21px; }
+#oiDlg .oi-rb-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 26px; margin-top: 12px; }
+#oiDlg .oi-rb-col { min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+#oiDlg .oi-rb-col + .oi-rb-col { border-left: 1px solid rgba(128,128,128,.28); padding-left: 26px; }
+#oiDlg .oi-rb-h { margin: 0 0 6px; font-weight: 700; font-size: 15px; color: #1a237e; }
+#oiDlg .oi-rb-text { flex: 1; min-height: 200px; width: 100%; resize: none; font-size: 14.5px; line-height: 1.6; }
+#oiDlg .oi-rb-defs { flex: 1; min-height: 120px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; padding: 4px 10px; }
+#oiDlg .oi-rb-def { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px dashed rgba(128,128,128,.3); }
+#oiDlg .oi-rb-def:last-child { border-bottom: 0; }
+@media (max-width: 900px) { #oiDlg .oi-card.oi-wide { height: auto; overflow-y: auto; display: block; } #oiDlg .oi-rb-cols { display: block; } #oiDlg .oi-rb-col { overflow: visible; } #oiDlg .oi-rb-col + .oi-rb-col { border-left: 0; padding-left: 0; margin-top: 18px; } #oiDlg .oi-rb-defs { max-height: 320px; } }
 #oiDlg .oi-btns { margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px; }
 #oiToast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 12600; background: #263238; color: #fff; padding: 11px 18px; border-radius: 8px; font-size: 13px; max-width: 80vw; box-shadow: 0 6px 20px rgba(0,0,0,.3); display: none; }`;
 
@@ -2121,8 +2133,15 @@
     }
 
     // ---- dialogs ----
-    function dlg(html) { const el = $("oiDlg"); el.innerHTML = '<div class="oi-card">' + html + "</div>"; el.style.display = "flex"; }
-    function closeDlg() { const el = $("oiDlg"); if (el) { el.style.display = "none"; el.innerHTML = ""; } }
+    // While a window is open the page behind it does not scroll (Faik, 2026-12-08).
+    let dlgLock = null;
+    function dlgScrollLock(on) {
+        const h = document.documentElement, b = document.body;
+        if (on && !dlgLock) { dlgLock = [h.style.overflow, b.style.overflow]; h.style.overflow = "hidden"; b.style.overflow = "hidden"; }
+        else if (!on && dlgLock) { h.style.overflow = dlgLock[0]; b.style.overflow = dlgLock[1]; dlgLock = null; }
+    }
+    function dlg(html, cls) { const el = $("oiDlg"); el.innerHTML = '<div class="oi-card' + (cls ? " " + cls : "") + '">' + html + "</div>"; el.style.display = "flex"; dlgScrollLock(true); }
+    function closeDlg() { const el = $("oiDlg"); if (el) { el.style.display = "none"; el.innerHTML = ""; } dlgScrollLock(false); }
     function openKeyDialog() {
         dlg('<h3>AI key</h3><div>The AI that reads the emails is paid per email (a few US cents each) from your Anthropic account. Paste an API key here once. It is kept in this browser only, never in the tool\'s code, and is sent only to Anthropic.</div>'
             + '<div style="margin-top:8px;">Each email you drop, with its attachments, is sent to Anthropic to be read.</div>'
@@ -2175,24 +2194,34 @@
         const e = S.rulesEdit; if (!e) return;
         const c = S.ref.custByNo[e.custNo], defs = memOf(e.custNo), sub = 'style="margin:16px 0 4px;font-weight:700;"';
         const itemName = no => (S.ref.itemByNo[no] || {}).name || "";
+        // Wide window (Faik, 2026-12-08): notes and series rules on the left, saved defaults on the right, each side scrolling on its own.
+        const keepScroll = ($("oiRbDefs") || {}).scrollTop || 0;
         dlg("<h3>Rule book: " + esc(c.no + " · " + c.name) + "</h3>"
-            + "<div>These rules are only for this customer. Everyone who uses the Order Inbox sees them, and the AI reads them every time it handles an order from this customer.</div>"
-            + (() => { const last = rulesLast(e.custNo); return last.ts ? '<div class="oi-note">Last changed by ' + esc(byWord(last.by)) + " on " + esc(dLocal(last.ts)) + ".</div>" : ""; })()
+            + "<div>These rules are only for this customer. Everyone who uses the Order Inbox sees them, and the AI reads them every time it handles an order from this customer."
+            + (() => { const last = rulesLast(e.custNo); return last.ts ? ' <span class="oi-note" style="display:inline;">Last changed by ' + esc(byWord(last.by)) + " on " + esc(dLocal(last.ts)) + ".</span>" : ""; })() + "</div>"
             + (!demo() && CLOUD.state !== "on" ? '<div style="margin-top:6px;color:#c62828;font-weight:700;">Not connected to the shared rule books yet (press "Keep it in the tool" under the History): a change made now stays in this browser.</div>' : "")
-            + "<div " + sub + ">1. Notes for the AI, in plain words</div>"
-            + '<textarea id="oiRuleText" rows="6" maxlength="' + RULE_MAX + '" ' + RULE_IN.replace('style="', 'style="width:100%;') + ' placeholder="For example:&#10;Downjet always means the DV series, never DJ.&#10;They always pick up.&#10;&quot;Collar&quot; means a starting collar with damper.">' + esc(e.text) + "</textarea>"
+            + '<div class="oi-rb-cols"><div class="oi-rb-col">'
+            + '<div class="oi-rb-h">1. Notes for the AI, in plain words</div>'
+            + '<textarea id="oiRuleText" class="oi-rb-text" maxlength="' + RULE_MAX + '" ' + RULE_IN + ' placeholder="For example:&#10;Downjet always means the DV series, never DJ.&#10;They always pick up.&#10;&quot;Collar&quot; means a starting collar with damper.">' + esc(e.text) + "</textarea>"
             + '<div class="oi-note">Write item codes in capitals (DV, S10) so the tool can put those items in front of the AI.</div>'
-            + "<div " + sub + ">2. Always one series instead of another</div>"
+            + '<div class="oi-rb-h" style="margin-top:18px;">2. Always one series instead of another</div>'
             + (e.swaps.length ? e.swaps.map((s, i) => '<div style="display:flex;gap:8px;align-items:center;margin:3px 0;">Always <strong>' + esc(s.to) + "</strong> instead of <strong>" + esc(s.from) + '</strong> <span class="oi-note" style="display:inline;">(' + esc(s.from) + "150 becomes " + esc(s.to) + '150, every size)</span><button class="oi-btn" data-dlg="ruleswaprm" data-i="' + i + '" style="margin-left:auto;">Remove</button></div>').join("") : '<div class="oi-note">None yet.</div>')
             + '<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">Always <input id="oiSwapTo" ' + RULE_IN.replace('style="', 'style="width:90px;') + ' placeholder="DV" maxlength="10"> instead of <input id="oiSwapFrom" ' + RULE_IN.replace('style="', 'style="width:90px;') + ' placeholder="DJ" maxlength="10"> <button class="oi-btn" data-dlg="ruleswapadd">Add</button></div>'
             + '<div class="oi-note">Type the start of the item numbers. It applies when the customer did not write an item code themselves and the other item exists in Wiise.</div>'
-            + "<div " + sub + ">3. Saved defaults (" + defs.length + ")</div>"
-            + (defs.length ? '<div style="max-height:190px;overflow-y:auto;border:1px solid rgba(128,128,128,.3);border-radius:6px;padding:4px 8px;">' + defs.map(x => '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed rgba(128,128,128,.3);"><div>"' + esc(x.m.w || x.k) + '" → <strong>' + (KINDS[x.m.kind] ? "new " + esc(x.m.kind) + "</strong> " + esc(x.m.desc || "") : esc(x.m.item || "") + "</strong> " + esc(itemName(x.m.item)))
-                + '<br><span class="oi-note" style="display:inline;">' + (x.m.set ? "set as default" : "from order " + esc(x.m.so || "")) + " · " + esc(dmy(String(x.m.ts).slice(0, 10))) + '</span></div><button class="oi-btn" data-dlg="ruledefrm" data-k="' + escA(x.k) + '" style="margin-left:auto;">Remove</button></div>').join("") + "</div>"
+            + '</div><div class="oi-rb-col">'
+            + '<div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;"><div class="oi-rb-h" style="margin:0;">3. Saved defaults (' + defs.length + ")</div>"
+            + (defs.length > 6 ? '<input id="oiDefQ" ' + RULE_IN.replace('style="', 'style="margin-left:auto;width:230px;') + ' placeholder="Find a saved default…" value="' + escA(e.defQ || "") + '">' : "") + "</div>"
+            + (defs.length ? '<div class="oi-rb-defs" id="oiRbDefs">' + defs.map(x => { const what = (KINDS[x.m.kind] ? "new " + x.m.kind + " " + (x.m.desc || "") : (x.m.item || "") + " " + itemName(x.m.item)); return '<div class="oi-rb-def" data-t="' + escA(((x.m.w || x.k) + " " + what + " " + (x.m.so || "")).toLowerCase()) + '"><div>"' + esc(x.m.w || x.k) + '" → <strong>' + (KINDS[x.m.kind] ? "new " + esc(x.m.kind) + "</strong> " + esc(x.m.desc || "") : esc(x.m.item || "") + "</strong> " + esc(itemName(x.m.item)))
+                + '<br><span class="oi-note" style="display:inline;">' + (x.m.set ? "set as default" : "from order " + esc(x.m.so || "")) + " · " + esc(dmy(String(x.m.ts).slice(0, 10))) + '</span></div><button class="oi-btn" data-dlg="ruledefrm" data-k="' + escA(x.k) + '" style="margin-left:auto;">Remove</button></div>'; }).join("") + '<div class="oi-note" id="oiDefNone" style="display:none;padding:10px 0;">No saved default matches.</div></div>'
                 : '<div class="oi-note">None yet. Use "Set as default" on a line, or create an order: the choices are kept.</div>')
-            + '<div class="oi-note">Removing a default takes effect straight away.</div>'
+            + '<div class="oi-note">What the customer wrote → the item the tool uses for it. Removing a default takes effect straight away.</div>'
+            + "</div></div>"
             + (msg ? '<div style="margin-top:8px;color:#c62828;font-weight:700;">' + esc(msg) + "</div>" : "")
-            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">' + (e.back ? "Back to all rule books" : "Cancel") + '</button><button class="btn btn-primary" data-dlg="rulesave">Save rules</button></div>');
+            + '<div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">' + (e.back ? "Back to all rule books" : "Cancel") + '</button><button class="btn btn-primary" data-dlg="rulesave">Save rules</button></div>', "oi-wide");
+        const q = $("oiDefQ"), box = $("oiRbDefs");
+        const filt = () => { if (!box) return; const t = (e.defQ || "").trim().toLowerCase(); let n = 0; box.querySelectorAll(".oi-rb-def").forEach(r => { const on = !t || r.dataset.t.includes(t); r.style.display = on ? "" : "none"; if (on) n++; }); const none = $("oiDefNone"); if (none) none.style.display = n ? "none" : ""; };
+        if (q) q.addEventListener("input", () => { e.defQ = q.value; filt(); });
+        filt(); if (box) box.scrollTop = keepScroll;
     }
     const rulesKeepText = () => { const t = $("oiRuleText"); if (t && S.rulesEdit) S.rulesEdit.text = t.value; };
     function rulesApplied(custNo) {      // after a change: use it on the draft that is open
