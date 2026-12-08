@@ -51,7 +51,9 @@
 (function () {
     "use strict";
 
-    const TEST_MODE = true;                 // External Document No. = "FAIK TEST n" until Faik approves the tool
+    const TEST_MODE = false;                // Faik, 2026-12-08: External Document No. now comes from the email (PO number read, else the subject), fully editable. true = "FAIK TEST n" again.
+    // The email's subject line without RE: / FW: prefixes, as the fallback External Document No.
+    const subjectRef = d => String((d.mail && d.mail.subject) || "").replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, "").replace(/\s+/g, " ").trim();
     const TEST_PREFIX = "FAIK TEST ";
     const BRANCHES = ["10"];                // Location Codes offered; first is the default
     const MODEL = "claude-opus-5-5";
@@ -989,7 +991,7 @@
             const st = ai.ship_to || {};
             d.form = {
                 custNo: cust.no, custConf: cust.conf, custWhy: cust.why,
-                work: String(ai.delivery_instructions || "").slice(0, LIMITS.work), poRead: ai.po_number || "", extDoc: TEST_MODE ? TEST_PREFIX + (await nextTestNo()) : (ai.po_number || "").slice(0, LIMITS.extDoc),
+                work: String(ai.delivery_instructions || "").slice(0, LIMITS.work), poRead: ai.po_number || "", extDoc: TEST_MODE ? TEST_PREFIX + (await nextTestNo()) : String(ai.po_number || "").trim().slice(0, LIMITS.extDoc) || subjectRef(d).slice(0, LIMITS.extDoc), subjRead: subjectRef(d),
                 loc: BRANCHES[0],
                 date: /^\d{4}-\d{2}-\d{2}$/.test(ai.delivery_date || "") ? ai.delivery_date : "",
                 smProd: "", smReq: /^\d{4}-\d{2}-\d{2}$/.test(ai.delivery_date || "") ? ai.delivery_date : "",
@@ -1968,7 +1970,8 @@
             + read("Read from the email", [ai.customer_name, ai.customer_abn ? "ABN " + ai.customer_abn : "", ai.customer_contact].filter(Boolean).join(" · ")));
 
         h += row("External Document No.", '<input class="oi-in' + (f.extDoc.trim() ? "" : " bad") + '" data-f="extDoc" maxlength="' + LIMITS.extDoc + '" style="width:260px;" value="' + escA(f.extDoc) + '"' + ro + ">"
-            + (TEST_MODE ? '<div class="oi-note">Test mode: the customer\'s own number is not used yet.</div>' : "") + read("PO number read", f.poRead || "none found"));
+            + (TEST_MODE ? '<div class="oi-note">Test mode: the customer\'s own number is not used yet.</div>' : "") + (TEST_MODE ? "" : '<div class="oi-note">Filled in from the email' + (f.poRead ? " (the PO number read)" : " (no PO number found, so the subject line was used)") + ". Change it to anything you like, up to " + LIMITS.extDoc + " characters.</div>")
+            + read("PO number read", f.poRead || "none found") + read("Email subject", f.subjRead || ""));
 
         h += row("Location Code", '<select class="oi-in" data-f="loc"' + ro + ">" + BRANCHES.map(b => '<option value="' + b + '"' + (f.loc === b ? " selected" : "") + ">" + b + "</option>").join("") + "</select>"
             + (BRANCHES.length === 1 ? '<span class="oi-note" style="margin-left:10px;">Branch ' + BRANCHES[0] + " only for now.</span>" : ""));
