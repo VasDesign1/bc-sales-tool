@@ -727,6 +727,47 @@
     // 3. The AI: read the email, then match customer and items
     // =====================================================================
     const aiKey = () => { try { return localStorage.getItem(KEY_STORE) || ""; } catch (e) { return ""; } };
+    // The AI key is no longer in the browser (Faik, 2026-12-08). Every read goes through the relay
+    // (cloudflare/order-inbox-ai.js), which holds the key, checks the person's Microsoft sign-in
+    // against its list, enforces the monthly budget and records the cost per person.
+    const RELAY_URL = "https://order-inbox-ai.gym-tracker-ai.workers.dev";
+    async function relayToken() {
+        if (typeof initMsal === "function") initMsal();
+        const acc = (typeof bcMsalInstance !== "undefined" && bcMsalInstance) ? bcMsalInstance.getAllAccounts()[0] : null;
+        if (!acc) throw new Error("Sign in to the sales tool first.");
+        const ask = { scopes: ["openid", "profile"], account: acc };
+        let t;
+        try {
+            t = await bcMsalInstance.acquireTokenSilent(ask);
+            // An ID token lasts an hour; get a fresh one when it is about to run out.
+            if ((((t.idTokenClaims || {}).exp || 0) - Date.now() / 1000) < 300) t = await bcMsalInstance.acquireTokenSilent(Object.assign({ forceRefresh: true }, ask));
+        } catch (e) { throw new Error("Your Microsoft sign-in has lapsed. Refresh the page, sign in and press Read again."); }
+        if (!t || !t.idToken) throw new Error("Your Microsoft sign-in could not be confirmed. Refresh the page and sign in again.");
+        return t.idToken;
+    }
+    // This month's spend, from the relay: { cap, total, you: { usd, reads }, users (list owner only) }.
+    async function relayUsage() {
+        if (demo() || !signedIn()) return;
+        try {
+            const r = await fetch(RELAY_URL + "/usage", { headers: { "x-vicair-token": await relayToken() } });
+            const j = await r.json();
+            S.aiUse = r.ok ? j : { error: (j.error || {}).message || "The AI relay could not be read." };
+        } catch (e) { S.aiUse = { error: String((e && e.message) || e) }; }
+        renderAiUse();
+    }
+    function renderAiUse() {
+        const el = $("oiKeyBtn"); if (!el) return;
+        const u = S.aiUse;
+        if (demo()) { el.textContent = "AI (demo: not used)"; el.title = ""; return; }
+        if (!u) { el.textContent = "AI reading…"; el.title = "Checking the AI relay"; return; }
+        if (u.error) { el.textContent = "AI reading ✕"; el.style.color = "#b71c1c"; el.title = u.error + " Click to check again."; return; }
+        el.style.color = "";
+        el.textContent = "AI this month: US$" + (u.total || 0).toFixed(2) + (u.cap ? " of US$" + u.cap : "");
+        el.title = "Your own reads this month: US$" + ((u.you || {}).usd || 0).toFixed(2) + " (" + ((u.you || {}).reads || 0) + ")."
+            + (u.users ? " Everyone: " + (Object.keys(u.users).map(k => k.split("@")[0] + " US$" + u.users[k].usd.toFixed(2) + " (" + u.users[k].reads + ")").join(", ") || "nobody yet") + "." : "")
+            + " The count starts again each calendar month. Click to refresh.";
+    }
+    const apiMsg = e => { const b = e && e.error; return String((b && b.error && b.error.message) || (e && e.message) || e).slice(0, 260); };
     let _sdk = null;
     const sdk = () => _sdk || (_sdk = import(SDK_URL).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded (" + (e.message || e) + "). Check your connection and try again."); }));
 
@@ -792,7 +833,7 @@
 
     async function callAi(system, content, schema, maxTokens) {
         const Anthropic = await sdk();
-        const client = new Anthropic({ apiKey: aiKey(), dangerouslyAllowBrowser: true });
+        const client = new Anthropic({ baseURL: RELAY_URL, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await relayToken() }, dangerouslyAllowBrowser: true });
         let res;
         try {
             res = await client.beta.messages.create({
@@ -806,9 +847,9 @@
                 messages: [{ role: "user", content: content }],
             });
         } catch (e) {
-            if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI key was not accepted. Open \"AI key\" and paste a current key.");
-            if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error("The AI key is not allowed to do this (" + (e.message || "permission denied") + ").");
-            if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or the key's limit is reached. Wait a minute and press Read again.");
+            if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI relay did not accept the request: " + apiMsg(e));
+            if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error(apiMsg(e));
+            if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or its limit is reached. Wait a minute and press Read again.");
             if (Anthropic.BadRequestError && e instanceof Anthropic.BadRequestError) throw new Error("The AI service could not take this email (" + String(e.message || "").slice(0, 200) + ").");
             if (Anthropic.APIConnectionError && e instanceof Anthropic.APIConnectionError) throw new Error("The AI service could not be reached. Check your connection and press Read again.");
             throw new Error("The AI reading failed: " + String((e && e.message) || e).slice(0, 220));
@@ -897,7 +938,7 @@
             step(d, "The AI is reading the email" + (d.mail.atts.some(a => !a.skip && !a.unread) ? " and attachments" : "") + "…");
             let usd = 0;
             const read = demo() ? { out: DEMO.read(d), usd: 0 } : await callAi(READ_SYSTEM, pack.content, READ_SCHEMA, 16000);
-            usd += read.usd; d.usdRun = usd;
+            usd += read.usd; d.usdRun = usd; setTimeout(relayUsage, 4000);
             const ai = d.ai = read.out;
             ai.lines = (ai.lines || []).filter(l => (l.code || l.description));
 
@@ -1002,7 +1043,6 @@
     function addFiles(fileList) {
         const files = Array.from(fileList || []);
         if (!files.length) { toast("Nothing readable was dropped. If you dragged from Outlook and nothing happened, drag the email onto your desktop first, then drag that file here."); return; }
-        if (!demo() && !aiKey()) { S.pending = files; openKeyDialog(); return; }
         files.forEach(file => {
             const d = { id: ++S.seq, file: { name: file.name, type: file.type, bytes: null }, status: "queued", step: "Waiting…", notes: [] };
             S.drafts.push(d);
@@ -1375,7 +1415,7 @@
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
     ${TEST_MODE ? '<span class="oi-chip oi-a" title="Until the tool is approved, every order is created with External Document No. FAIK TEST 1, 2, 3 …">TEST MODE · External Document No. = ' + esc(TEST_PREFIX) + 'n</span>' : ""}
     <span class="oi-sub" id="oiRefNote" style="margin:0;"></span>
-    <button class="oi-btn" data-act="key" id="oiKeyBtn">AI key</button>
+    <button class="oi-btn" data-act="key" id="oiKeyBtn">AI reading…</button>
   </div></div>
   <div class="oi-drop" id="oiDrop">
     <b>Drag customer emails here</b>
@@ -1413,7 +1453,7 @@
         const el = $("oiList"); if (!el) return;
         const note = $("oiRefNote");
         if (note) note.textContent = S.ref ? S.ref.customers.length.toLocaleString() + " customers · " + S.ref.items.length.toLocaleString() + " items read from Wiise" + (demo() ? " (demo)" : "") : "";
-        const kb2 = $("oiKeyBtn"); if (kb2) kb2.textContent = demo() ? "AI key (demo: not used)" : aiKey() ? "AI key ✓" : "AI key (not set)";
+        renderAiUse(); if (!S.aiUse && !S.aiUseAsked) { S.aiUseAsked = true; relayUsage(); }
         if (!S.drafts.length) { el.innerHTML = ""; return; }
         const can = S.drafts.filter(d => d.status === "ready" && d.form), nSel = can.filter(d => d.sel).length;
         el.innerHTML = (can.length > 1 || nSel ? '<div class="oi-bulk"><span>' + (nSel ? nSel + " of " + can.length + " ticked" : "Tick the emails to create several orders at once.") + "</span>"
@@ -2152,7 +2192,7 @@
         const b = e.target.closest("[data-act]"); if (!b) return;
         const act = b.dataset.act, d = cur();
         if (act === "pick") $("oiFile").click();
-        else if (act === "key") openKeyDialog();
+        else if (act === "key") { S.aiUse = null; renderAiUse(); relayUsage(); }
         else if (act === "rulebooks") openRuleBooks();
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
         else if (act === "hsort") { const k = b.dataset.k, so = S.histSort || { k: "ts", d: -1 }; S.histSort = so.k === k ? { k: k, d: -so.d } : { k: k, d: /^(ts|lines|docs|usd|date)$/.test(k) ? -1 : 1 }; renderHist(); }
@@ -2177,7 +2217,7 @@
         else if (act === "setdef") askSetDefault(d, +b.dataset.i);
         else if (act === "combine") { combineLines(d.form, b.dataset.kind); renderForm(); }
         else if (act === "splitline") { splitLine(d.form, +b.dataset.i); renderForm(); }
-        else if (act === "reread") { if (!demo() && !aiKey()) { openKeyDialog(); return; } d.form = null; d.createError = ""; d.status = "queued"; S.queue = S.queue.then(() => processDraft(d)); renderList(); renderReview(); }
+        else if (act === "reread") { d.form = null; d.createError = ""; d.status = "queued"; S.queue = S.queue.then(() => processDraft(d)); renderList(); renderReview(); }
         else if (act === "create") confirmCreate(d);
     }
 
