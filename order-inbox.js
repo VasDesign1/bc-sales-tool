@@ -1707,9 +1707,55 @@
     const when = ts => { try { return new Date(ts).toLocaleString("en-AU", { timeZone: "Australia/Melbourne", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }); } catch (e) { return ts; } };
     const money = usd => (usd ? "US$" + usd.toFixed(usd < 0.1 ? 3 : 2) : "–");
     const HIST_CHIP = { created: ["READ + CREATED", "oi-c-ok"], read: ["READ, NOT CREATED", "oi-c-warn"], failed: ["READ FAILED", "oi-c-bad"] };
+    // Filters beside the History title and sortable headers (Faik, 2026-12-08). The search box, the
+    // filters and the sort all apply together, and Export to Excel exports what is shown.
+    const histUser = r => String(r.by || "").split("@")[0];
+    const melDay = d => { try { return new Date(d).toLocaleDateString("en-CA", { timeZone: "Australia/Melbourne" }); } catch (e) { return ""; } };
+    const HIST_PERIODS = [["", "Any date"], ["today", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["month", "This month"]];
+    function histInPeriod(r, per) {
+        if (!per) return true;
+        const day = melDay(r.ts), now = melDay(Date.now());
+        if (per === "today") return day === now;
+        if (per === "month") return day.slice(0, 7) === now.slice(0, 7);
+        return day >= melDay(Date.now() - (+per - 1) * 86400000);
+    }
+    const docsSent = r => DOC_LIST.filter(d => { const x = docState(r, d[0]); return x && x.state === "sent"; }).length;
+    const HIST_COLS = [["ts", "Read"], ["status", "Status"], ["by", "User"], ["so", "Sales order"], ["ext", "External Doc. No."], ["cust", "Customer"], ["subject", "Email"], ["lines", "Lines", 1], ["date", "Delivery"], ["docs", "Email documents"], ["usd", "AI cost", 1]];
+    const HIST_VAL = {
+        ts: r => String(r.ts || ""), status: r => HIST_CHIP[histState(r)][0], by: r => histUser(r).toLowerCase(), so: r => String(r.so || ""), ext: r => String(r.ext || "").toLowerCase(),
+        cust: r => String(r.cust || "").toLowerCase(), subject: r => String(r.subject || "").toLowerCase(), lines: r => (r.lines || []).length, date: r => String(r.date || ""), docs: r => docsSent(r), usd: r => r.usd || 0,
+    };
     function histRows() {
-        const t = (S.histQ || "").trim().toLowerCase(), all = histAll();
-        return t ? all.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned, r.by, HIST_CHIP[histState(r)][0]].concat((r.lines || []).map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t)) : all;
+        const t = (S.histQ || "").trim().toLowerCase(), f = S.histF || {}, so = S.histSort || { k: "ts", d: -1 };
+        let rows = histAll().filter(r => (!f.st || histState(r) === f.st) && (!f.by || histUser(r) === f.by) && (!f.cust || String(r.custNo || "") === f.cust) && histInPeriod(r, f.per));
+        if (t) rows = rows.filter(r => [r.so, r.ext, r.po, r.custNo, r.cust, r.subject, r.from, r.assigned, r.by, HIST_CHIP[histState(r)][0]].concat((r.lines || []).map(l => l.item + " " + l.name)).join(" ").toLowerCase().includes(t));
+        const val = HIST_VAL[so.k] || HIST_VAL.ts;
+        // Blank values go to the bottom whichever way the column is sorted; ties fall back to newest first.
+        return rows.map((r, i) => [r, i]).sort((a, b) => {
+            const x = val(a[0]), y = val(b[0]), ex = x === "" || x == null, ey = y === "" || y == null;
+            if (ex !== ey) return ex ? 1 : -1;
+            const c = typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+            return c ? c * so.d : (String(b[0].ts).localeCompare(String(a[0].ts)) || a[1] - b[1]);
+        }).map(x => x[0]);
+    }
+    const histFiltered = () => { const f = S.histF || {}; return !!(f.st || f.by || f.cust || f.per || (S.histQ || "").trim()); };
+    function histHeadHtml() {
+        const so = S.histSort || { k: "ts", d: -1 };
+        return HIST_COLS.map(c => '<th data-act="hsort" data-k="' + c[0] + '"' + (c[2] ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;white-space:nowrap;">' + c[1] + (so.k === c[0] ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("");
+    }
+    // The User and Customer lists hold whoever and whatever is in the history right now.
+    function histFilterSync() {
+        const f = S.histF || (S.histF = {}), all = histAll();
+        const users = [...new Set(all.map(histUser).filter(Boolean))].sort();
+        const custs = {}; all.forEach(r => { if (r.custNo) custs[r.custNo] = r.cust || r.custNo; });
+        const custList = Object.keys(custs).sort((a, b) => String(custs[a]).localeCompare(String(custs[b])));
+        if (f.by && !users.includes(f.by)) f.by = ""; if (f.cust && !custs[f.cust]) f.cust = "";
+        const fill = (id, opts, v) => { const el = $(id); if (!el) return; const h = opts.map(o => '<option value="' + escA(o[0]) + '">' + esc(o[1]) + "</option>").join(""); if (el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } el.value = v || ""; };
+        fill("oiHistFSt", [["", "All statuses"]].concat(Object.keys(HIST_CHIP).map(k => [k, HIST_CHIP[k][0].charAt(0) + HIST_CHIP[k][0].slice(1).toLowerCase()])), f.st);
+        fill("oiHistFBy", [["", "All users"]].concat(users.map(u => [u, u])), f.by);
+        fill("oiHistFCust", [["", "All customers"]].concat(custList.map(c => [c, custs[c]])), f.cust);
+        fill("oiHistFPer", HIST_PERIODS, f.per);
+        const x = $("oiHistFX"); if (x) x.style.display = histFiltered() ? "" : "none";
     }
     function renderHistBody() {
         const el = $("oiHistBody"); if (!el) return;
@@ -1729,7 +1775,7 @@
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "")
                     + (stt === "created" ? '<div style="margin-top:6px;"><strong>Emailed documents:</strong> ' + DOC_LIST.map(d => { const x = docState(r, d[0]); return d[2] + ": " + (!x ? "not sent" : x.state === "sent" ? "sent " + esc(when(x.at)) + " to " + esc(x.to || "") + (x.by ? " by " + esc(x.by) : "") : x.state === "practice" ? "practice run " + esc(when(x.at)) + " (nothing sent)" : "FAILED " + esc(when(x.at)) + " (" + esc(x.detail || "") + ")"); }).join(" · ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="11" class="oi-sub" style="padding:14px;">' + (S.histQ ? "Nothing in the history matches." : "Nothing read yet.") + "</td></tr>";
+        }).join("") : '<tr><td colspan="11" class="oi-sub" style="padding:14px;">' + (histFiltered() ? "Nothing in the history matches the search and filters." : "Nothing read yet.") + "</td></tr>";
     }
     // Clearing the history is the owner's alone, even once other people have the tab.
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
@@ -1737,14 +1783,21 @@
         const el = $("oiHist"); if (!el) return;
         const all = histAll(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
         if (!$("oiHistBody")) {
-            el.innerHTML = '<div class="panel"><div class="panel-header"><h2>History</h2><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
+            el.innerHTML = '<div class="panel"><div class="panel-header" style="flex-wrap:wrap;gap:10px;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><h2 style="margin:0 6px 0 0;">History</h2>'
+                + '<select class="oi-in" id="oiHistFSt" data-hf="st" title="Filter by status"></select><select class="oi-in" id="oiHistFBy" data-hf="by" title="Filter by who read the email"></select>'
+                + '<select class="oi-in" id="oiHistFCust" data-hf="cust" title="Filter by customer" style="max-width:210px;"></select><select class="oi-in" id="oiHistFPer" data-hf="per" title="Filter by the date the email was read"></select>'
+                + '<button class="oi-btn" id="oiHistFX" data-act="hfclear" style="display:none;">Clear filters</button></div>'
+                + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
                 + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
                 + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
-                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr><th>Read</th><th>Status</th><th>User</th><th>Sales order</th><th>External Doc. No.</th><th>Customer</th><th>Email</th><th class="num">Lines</th><th>Delivery</th><th>Email documents</th><th class="num">AI cost</th></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="table-scroll"><table class="ds-table oi-list"><thead><tr id="oiHistHead"></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
                 + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a row for the details; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
-            $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHistBody(); });
+            $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHist(); });
+            el.addEventListener("change", e => { const k = e.target && e.target.dataset && e.target.dataset.hf; if (!k) return; (S.histF || (S.histF = {}))[k] = e.target.value; renderHist(); });
         }
-        $("oiHistSum").textContent = all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
+        histFilterSync();
+        const hh = $("oiHistHead"), hx = histHeadHtml(); if (hh && hh.dataset.h !== hx) { hh.dataset.h = hx; hh.innerHTML = hx; }
+        $("oiHistSum").textContent = (histFiltered() ? "Showing " + histRows().length + " of " + all.length + " · " : "") + all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
         const cn = $("oiHistCloud"), ch = cloudNoteHtml(); if (cn && cn.dataset.h !== ch) { cn.dataset.h = ch; cn.innerHTML = ch; }
         renderHistBody();
     }
@@ -1761,7 +1814,7 @@
         const n = histAll().length;
         if (!n) { toast("The history is already empty."); return; }
         dlg("<h3>Clear the history?</h3><div>This removes all " + n + (n === 1 ? " row" : " rows") + " from the History" + (CLOUD.state === "on" ? (CLOUD.others.length ? ", yours and every other person's, here and in the tool's SharePoint folder" : ", here and in the tool's SharePoint folder") : " in this browser") + ". It cannot be undone. Export to Excel first if you want a copy."
-            + '<br><br>The sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="histclear">Yes, clear it</button></div>');
+            + '<br><br>The sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-ghost" data-dlg="close">No</button><button class="btn btn-primary" data-dlg="histclear1">Yes, clear it</button></div>');
     }
 
     // ---- left: the original ----
@@ -2042,6 +2095,8 @@
         else if (act === "key") openKeyDialog();
         else if (act === "rulebooks") openRuleBooks();
         else if (act === "drop") { e.stopPropagation(); const id = +b.dataset.id, x = S.drafts.find(v => v.id === id); if (x && x.status !== "reading") { S.drafts = S.drafts.filter(v => v.id !== id); if (S.open === id) { S.open = S.drafts.length ? S.drafts[0].id : null; S.view = {}; } renderList(); renderReview(); } }
+        else if (act === "hsort") { const k = b.dataset.k, so = S.histSort || { k: "ts", d: -1 }; S.histSort = so.k === k ? { k: k, d: -so.d } : { k: k, d: /^(ts|lines|docs|usd|date)$/.test(k) ? -1 : 1 }; renderHist(); }
+        else if (act === "hfclear") { S.histF = {}; S.histQ = ""; const q = $("oiHistQ"); if (q) q.value = ""; renderHist(); }
         else if (act === "hist") { if (e.target.closest("a")) return; S.histOpen = S.histOpen === b.dataset.ts ? null : b.dataset.ts; renderHistBody(); }
         else if (act === "sel") { e.stopPropagation(); const x = S.drafts.find(v => v.id === +b.dataset.id); if (x) x.sel = !!b.checked; renderList(); }
         else if (act === "selall") { const can = S.drafts.filter(v => v.status === "ready" && v.form), on = !can.every(v => v.sel); can.forEach(v => { v.sel = on; }); renderList(); }
@@ -2231,6 +2286,13 @@
         else if (a === "createmany") createMany();
         else if (a === "wiiseopen") { fetch(ROBOT_URL + "/open", { method: "POST" }).catch(() => {}); toast("The robot's Chrome window is opening on the Wiise sign-in. Sign in there, then click the button again."); S.docAsk = null; closeDlg(); }
         else if (a === "docsend") { const q = S.docAsk; S.docAsk = null; if (q) sendDoc(q.so, q.doc); }
+        // Asked twice before anything is removed (Faik, 2026-12-08). The safe button comes first the second time.
+        else if (a === "histclear1") {
+            if (!histOwner()) { closeDlg(); return; }
+            const n = histAll().length;
+            dlg('<h3 style="color:#b71c1c;">Are you sure? This is the last check.</h3><div>All <strong>' + n + (n === 1 ? " row" : " rows") + "</strong> of the History will be removed for everyone who uses the Order Inbox. <strong>It cannot be undone.</strong>"
+                + '<br><br>The customer rule books and the sales orders in Wiise are not touched.</div><div class="oi-btns"><button class="btn btn-primary" data-dlg="close">No, keep the history</button><button class="btn btn-ghost" data-dlg="histclear" style="color:#b71c1c;">Yes, delete all ' + n + (n === 1 ? " row" : " rows") + "</button></div>");
+        }
         else if (a === "histclear") { if (histOwner()) { try { localStorage.removeItem(HIST_STORE); localStorage.setItem(CLEAR_STORE, new Date().toISOString()); } catch (x) {} S.drafts.forEach(d => { d.hid = null; }); S.histOpen = null; CLOUD.others = []; if (CLOUD.state === "on") cloudSync(false, true); } closeDlg(); renderHist(); }
     }
 
