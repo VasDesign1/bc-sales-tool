@@ -1906,6 +1906,8 @@
             <!-- Order Inbox: owner-only trial, first in the list at Faik's request (2026-12-03). Email in, sales order out (order-inbox.js). -->
             <div class="group-label restrictedNav" style="display:none;">Orders</div>
             <a data-tab="orderInbox" class="restrictedNav" style="display:none;">Order Inbox</a>
+            <!-- AI Bot: owner-only trial (Faik, 2026-12-09). A sales chat that quotes and orders in Wiise (ai-bot.js). -->
+            <a data-tab="aiBot" class="restrictedNav" style="display:none;">AI Bot</a>
             <div class="group-label">Dashboards</div>
             <!-- Daily Snapshot: the landing tab, open to everyone (Faik, 2026-11-10) -->
             <a data-tab="dailySnapshot" class="active">Daily Snapshot</a>
@@ -4350,6 +4352,8 @@
             <section data-tab-content="vendorChanges" style="display:none;"></section>
             <!-- TAB: Order Inbox (owner-only trial, 2026-12-03). Built and drawn by order-inbox.js. -->
             <section data-tab-content="orderInbox" style="display:none;"><div id="oiRoot"></div></section>
+            <!-- TAB: AI Bot (owner-only trial, 2026-12-09). Built and drawn by ai-bot.js. -->
+            <section data-tab-content="aiBot" style="display:none;"><div id="abRoot"></div></section>
 
             <section data-tab-content="ordersPastDel" style="display:none;">
                 <div class="placeholder">
@@ -4786,6 +4790,7 @@ const TAB_TITLES = {
     customerChanges: "Customer Changes",
     vendorChanges: "Vendor Changes",
     orderInbox: "Order Inbox",
+    aiBot: "AI Bot",
 };
 
 // ============================================================
@@ -5997,7 +6002,7 @@ function setActiveTab(name) {
         nextPaint().then(eomOpenWithProgress)
             .catch(e => { console.warn("[EOM] staged build failed, plain render instead:", e); if (state.tab === "eom") renderCurrentTab(); })
             .finally(hideBusy);
-    } else if (state.invoices.length || name === "pnl" || name === "staffActivity" || name === "itemChanges" || name === "customerChanges" || name === "vendorChanges" || name === "orderInbox") renderCurrentTab();
+    } else if (state.invoices.length || name === "pnl" || name === "staffActivity" || name === "itemChanges" || name === "customerChanges" || name === "vendorChanges" || name === "orderInbox" || name === "aiBot") renderCurrentTab();
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -6050,6 +6055,7 @@ function renderCurrentTab() {
         case "customerChanges":        if (typeof renderCustomerChanges === "function") renderCustomerChanges(); break;
         case "vendorChanges":          if (typeof renderVendorChanges === "function") renderVendorChanges(); break;
         case "orderInbox":             if (typeof renderOrderInbox === "function") renderOrderInbox(); break;
+        case "aiBot":                  if (typeof renderAiBot === "function") renderAiBot(); break;
     }
     // Re-sync the per-chart Gross/Adj pill active-state after every tab render.
     paintChartViewToggles();
@@ -17976,7 +17982,7 @@ const RESTRICTED_NAV_OWNER = "faiko@vicair.com.au";
 // Staff Activity (Operations group) is owner-only (Faik, 2026-11-25).
 // Item / Customer / Vendor Changes (Operations group) are owner-only (Faik, 2026-11-26).
 // Order Inbox (Operations group) is an owner-only trial (Faik, 2026-12-03).
-const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPastDel", "orderInbox"]);
+const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPastDel", "orderInbox", "aiBot"]);
 // Operations group (Staff Activity + Item / Customer / Vendor Changes) has its
 // own allow-list: Faik, and Daniel added by Faik 2026-12-01. Nobody else.
 const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChanges", "vendorChanges"]);
@@ -19553,6 +19559,7 @@ else showThemePicker(false);
 <script src="staff-activity.js"></script>
 <script src="item-changes.js"></script>
 <script src="order-inbox.js"></script>
+<script src="ai-bot.js"></script>
 <script src="help.js"></script>
 <script src="export.js"></script>
 
