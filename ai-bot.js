@@ -27,8 +27,10 @@
    (ai-bot-dev/catalogue_build.py), sits in SharePoint beside the tool's
    other files. The bot looks products up in it and shows the page.
 
-   History: every chat, with its cost, is kept in this browser and shown
-   only to the owner (bcstAiBotHistory).
+   History: every chat, with its cost, is kept in SharePoint (folder
+   ai-bot-history beside the tool's other files, one file per person, the
+   same way as the Order Inbox history) and shown only to the owner.
+   Nothing of it is kept in the browser.
 
    On localhost without a sign-in everything is pretend (demo data, a
    scripted stand-in for the AI), so the screens can be tried.
@@ -51,7 +53,8 @@
     // US$ per million tokens, Claude Opus 5.5: fresh input, cached input re-read, cached input written, output.
     const PRICE = { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 };
     const CAT_DIR = () => SP_CONFIG.folder + "/ai-bot-catalogue";
-    const HIST_STORE = "bcstAiBotHistory", HIST_MAX = 300;
+    const HIST_DIR = () => SP_CONFIG.folder + "/ai-bot-history";
+    const HIST_MAX = 500;
 
     const K = () => window.orderInbox.kit;
     const $ = id => document.getElementById(id);
@@ -270,27 +273,98 @@
         })();
     }
 
-    // ---- history: every chat and what it cost, kept in this browser, shown to the owner only ----
-    const histKey = () => (demo() ? HIST_STORE + "Demo" : HIST_STORE);
-    const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(histKey()) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
-    function histSave(all) {
-        all = all.slice(0, HIST_MAX);
-        for (let tries = 0; tries < 6; tries++) {
-            try { localStorage.setItem(histKey(), JSON.stringify(all)); return; }
-            catch (e) { const old = all.slice().reverse().find(r => r.log && r.log.length); if (!old) return; old.log = []; old.trimmed = true; }     // storage full: the oldest conversation text goes first, its row and cost stay
+    // ---- history: every chat and what it cost. Kept in SharePoint only (folder ai-bot-history, one file per
+    // person named after their sign-in, like the Order Inbox history). Each person writes only their own file;
+    // the owner reads everyone's. The panel is shown to the owner only. ----
+    const HIST = { rows: [], state: "idle", why: "", clearedAt: "", saving: false, again: false, drive: null };
+    const me = () => (typeof currentSignInName === "function" && currentSignInName()) || "";
+    const histFile = name => "https://graph.microsoft.com/v1.0/drives/" + HIST.drive + "/root:/" + spEncPath(HIST_DIR() + "/" + name) + ":/content";
+    const histLoad = () => HIST.rows;
+    // One row per chat (newest version wins); rows from before a "Clear history" stay gone.
+    function histMerge(a, b, cut) {
+        const m = new Map();
+        a.concat(b).forEach(r => { if (!r || !r.id) return; if (cut && String(r.end || r.at) <= cut) return; const o = m.get(r.id); if (!o || String(r.end) > String(o.end)) m.set(r.id, r); });
+        return Array.from(m.values()).sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, HIST_MAX);
+    }
+    async function histHdr() { const H = await graphHdr(); if (!HIST.drive) HIST.drive = await spDriveId(H.Authorization.slice(7)); return H; }
+    async function histNames(H) {
+        const r = await fetch("https://graph.microsoft.com/v1.0/drives/" + HIST.drive + "/root:/" + spEncPath(HIST_DIR()) + ":/children?$select=name&$top=200", { headers: H, cache: "no-store" });
+        if (r.status === 404) return [];
+        if (!r.ok) throw new Error("SharePoint answered " + r.status);
+        return ((await r.json()).value || []).map(x => x.name).filter(n => /\.json$/i.test(n));
+    }
+    async function histReadFile(H, name) {
+        const r = await fetch(histFile(name), { headers: H, cache: "no-store" });
+        if (r.status === 404) return { clearedAt: "", rows: [] };
+        if (!r.ok) throw new Error("SharePoint answered " + r.status);
+        try { const j = await r.json(); if (j && Array.isArray(j.rows)) return j; } catch (e) {}
+        return { clearedAt: "", rows: [] };
+    }
+    async function histWriteFile(H, name, obj) {
+        const send = () => fetch(histFile(name), { method: "PUT", headers: Object.assign({ "Content-Type": "application/json" }, H), body: JSON.stringify(obj) });
+        let w = await send();
+        if (w.status === 404 || w.status === 409) {       // first use: make the folder, then try once more
+            const parts = HIST_DIR().split("/"), leaf = parts.pop();
+            await fetch("https://graph.microsoft.com/v1.0/drives/" + HIST.drive + "/root:/" + spEncPath(parts.join("/")) + ":/children", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, H), body: JSON.stringify({ name: leaf, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }) });
+            w = await send();
         }
+        if (!w.ok) throw new Error("SharePoint answered " + w.status);
+    }
+    const histWhy = e => String((e && e.message) || e).slice(0, 160);
+    function histInit(again) {
+        if (HIST.state !== "idle" && !again) return;
+        if (demo()) { HIST.state = "ok"; return; }
+        HIST.state = "loading"; HIST.why = ""; drawHist();
+        (async () => {
+            try {
+                const H = await histHdr();
+                const names = owner() ? Array.from(new Set([me() + ".json"].concat(await histNames(H)))) : [me() + ".json"];
+                const files = await Promise.all(names.map(n => histReadFile(H, n)));
+                const cut = files.map(f => f.clearedAt || "").concat(HIST.clearedAt).sort().pop() || "";
+                HIST.clearedAt = cut;
+                HIST.rows = histMerge(HIST.rows, [].concat.apply([], files.map(f => f.rows)), cut);
+                HIST.state = "ok";
+            } catch (e) { HIST.state = "error"; HIST.why = "The history could not be read from SharePoint (" + histWhy(e) + ")."; }
+            drawHist();
+        })();
+    }
+    // Saves this person's own chats to their own file. One save at a time; a save asked for meanwhile runs straight after.
+    function histSave() {
+        if (demo()) return;
+        if (HIST.saving) { HIST.again = true; return; }
+        HIST.saving = true;
+        (async () => {
+            try {
+                const H = await histHdr(), mine = me() + ".json", remote = await histReadFile(H, mine);
+                const cut = (remote.clearedAt || "") > HIST.clearedAt ? remote.clearedAt : HIST.clearedAt;
+                await histWriteFile(H, mine, { user: me(), clearedAt: cut, rows: histMerge(HIST.rows.filter(r => r.by === me()), remote.rows, cut) });
+                if (HIST.state === "error") { HIST.state = "ok"; HIST.why = ""; }
+                HIST.savedAt = new Date().toISOString();
+            } catch (e) { HIST.state = "error"; HIST.why = "The history could not be saved to SharePoint (" + histWhy(e) + "). It stays on this screen only until the page is closed."; }
+            HIST.saving = false; drawHist();
+            if (HIST.again) { HIST.again = false; histSave(); }
+        })();
+    }
+    async function histClear() {
+        const stamp = new Date().toISOString();
+        HIST.rows = []; HIST.clearedAt = stamp; drawHist();
+        if (demo()) return;
+        try {
+            const H = await histHdr(), names = Array.from(new Set([me() + ".json"].concat(await histNames(H))));
+            for (const n of names) await histWriteFile(H, n, { user: n.replace(/\.json$/i, ""), clearedAt: stamp, rows: [] });
+        } catch (e) { HIST.state = "error"; HIST.why = "The history could not be cleared in SharePoint (" + histWhy(e) + ")."; drawHist(); }
     }
     const slim = e => e.t === "items" ? { t: "note", text: "Items shown: " + e.cards.map(c => c.item_number).join(", ") } : e.t === "pic" ? { t: "note", text: "Product guide page " + (e.printed || e.id) + " shown" + (e.section ? " (" + e.section + ")" : "") } : e;
+    function histPut(rec) {
+        HIST.rows = histMerge(HIST.rows.filter(r => r.id !== rec.id), [rec], "");
+        histSave(); drawHist();
+    }
     function histKeep(st) {
         st = st || S;
         if (!st.cust || !st.log.some(e => e.t === "me")) return;
-        const all = histLoad(), i = all.findIndex(r => r.id === st.id);
-        const rec = { id: st.id, at: st.at, end: new Date().toISOString(), by: (typeof currentSignInName === "function" && currentSignInName()) || "", custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
+        histPut({ id: st.id, at: st.at, end: new Date().toISOString(), by: me(), custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
             quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, calls: st.calls, said: st.log.filter(e => e.t === "me").length,
-            log: st.log.map(slim), staff: st.staff };
-        if (i >= 0) all[i] = rec; else all.unshift(rec);
-        histSave(all);
-        drawHist();
+            log: st.log.map(slim), staff: st.staff });
     }
 
     // =====================================================================
@@ -873,13 +947,15 @@
         if (!owner()) { el.innerHTML = ""; return; }
         const all = histLoad(), month = new Date().toISOString().slice(0, 7);
         const sum = all.reduce((a, r) => a + num(r.usd), 0), sumM = all.filter(r => String(r.at).slice(0, 7) === month).reduce((a, r) => a + num(r.usd), 0);
-        el.innerHTML = '<div class="ab-panel ab-hist"><div class="ab-hbar"><h3>History</h3><span class="ab-sub" style="margin:0">' + all.length + " chat" + (all.length === 1 ? "" : "s") + " · AI cost US$" + sum.toFixed(2) + " in all, US$" + sumM.toFixed(2) + ' this month · kept in this browser, shown only to you</span><span style="flex:1"></span>'
+        el.innerHTML = '<div class="ab-panel ab-hist"><div class="ab-hbar"><h3>History</h3><span class="ab-sub" style="margin:0">' + all.length + " chat" + (all.length === 1 ? "" : "s") + " · AI cost US$" + sum.toFixed(2) + " in all, US$" + sumM.toFixed(2) + ' this month · kept in SharePoint (ai-bot-history), shown only to you' + (HIST.state === "loading" ? " · reading…" : HIST.saving ? " · saving…" : "") + '</span><span style="flex:1"></span>'
+            + (HIST.state === "error" ? '<button class="ab-btn" data-ab="hist-retry">Try again</button>' : "")
             + (all.length ? '<button class="ab-btn" data-ab="hist-xl">Export to Excel</button><button class="ab-btn" data-ab="hist-clear">' + (HV.clear === 1 ? "Press again to clear everything" : "Clear history") + "</button>" : "") + "</div>"
+            + (HIST.state === "error" ? '<div class="ab-sub" style="color:#c62828">' + esc(HIST.why) + "</div>" : "")
             + (all.length ? '<table class="ab-h"><thead><tr><th>When</th><th>Customer</th><th>Quote</th><th>Order</th><th class="ab-r">Total incl. GST</th><th class="ab-r">Messages</th><th class="ab-r">AI calls</th><th class="ab-r">AI cost</th></tr></thead><tbody>'
-                + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || 0) + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + "</td></tr>"
+                + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || "") + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + "</td></tr>"
                     + (HV.open[r.id] ? '<tr><td colspan="8"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(entryHtml).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
                         + (r.staff && r.staff.length ? '<div class="ab-staff"><b>What happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
-                + "</tbody></table>" : '<div class="ab-sub" style="margin:0">No chats yet. Every chat is listed here with what it cost.</div>') + "</div>";
+                + "</tbody></table>" : '<div class="ab-sub" style="margin:0">' + (HIST.state === "loading" ? "Reading the history from SharePoint…" : "No chats yet. Every chat is listed here with what it cost.") + "</div>") + "</div>";
     }
     function histExport() {
         const rows = histLoad().map(r => ({ When: when(r.at), "Customer No.": r.custNo, Customer: r.custName, "No account": r.cash ? "Yes" : "", Quote: r.quote, Order: r.order, "Total incl. GST": r.total || "", Messages: r.said || 0, "AI calls": r.calls || 0, "AI cost US$": num(r.usd), By: r.by,
@@ -939,7 +1015,8 @@
         else if (a === "zoom") window.open(b.getAttribute("src"), "_blank", "noopener");
         else if (a === "hist-row") { if (e.target.closest("a")) return; HV.open[b.dataset.id] = !HV.open[b.dataset.id]; drawHist(); }
         else if (a === "hist-xl") histExport();
-        else if (a === "hist-clear") { if (HV.clear === 1) { HV.clear = 0; try { localStorage.removeItem(histKey()); } catch (err) {} } else { HV.clear = 1; setTimeout(() => { if (HV.clear === 1) { HV.clear = 0; drawHist(); } }, 5000); } drawHist(); }
+        else if (a === "hist-retry") histInit(true);
+        else if (a === "hist-clear") { if (HV.clear === 1) { HV.clear = 0; histClear(); return; } else { HV.clear = 1; setTimeout(() => { if (HV.clear === 1) { HV.clear = 0; drawHist(); } }, 5000); } drawHist(); }
         else if (a === "restart") { if (S.quote && !S.order && !demo()) { S.ending = true; draw(); } else restart(); }
         else if (a === "end-cancel") { S.ending = false; draw(); }
         else if (a === "end-keep") restart();
@@ -954,7 +1031,8 @@
     window.renderAiBot = function () {
         if (!window.orderInbox || !K().allowed()) return;
         draw();
+        histInit();
         if (!USE) relayUse();
     };
-    window.aiBot = { get state() { return S; }, history: histLoad, catalogue: catalogue, tools: TOOLS, toolDefs: TOOL_DEFS, systemPrompt: systemPrompt, send: send, start: startChat, restart: restart };
+    window.aiBot = { get state() { return S; }, history: histLoad, historyState: HIST, historyPut: histPut, catalogue: catalogue, tools: TOOLS, toolDefs: TOOL_DEFS, systemPrompt: systemPrompt, send: send, start: startChat, restart: restart };
 })();
