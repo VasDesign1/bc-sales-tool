@@ -18,9 +18,17 @@
    The AI only talks and chooses. Customer, prices, discounts, stock and
    every document come from Wiise through the tools below.
 
-   Shares its Wiise and AI plumbing with order-inbox.js (orderInbox.kit):
-   the AI is reached through the same relay, which holds the key, checks
-   the Microsoft sign-in and meters the monthly spend.
+   Shares its Wiise plumbing with order-inbox.js (orderInbox.kit). The AI is
+   reached through the same relay worker but on its own door ("/aibot"),
+   which uses the AI Bot's OWN key and keeps its OWN monthly tally, apart
+   from the Order Inbox (Faik, 2026-12-09).
+
+   Product guide: the catalogue PDF, cut into single pages with an index
+   (ai-bot-dev/catalogue_build.py), sits in SharePoint beside the tool's
+   other files. The bot looks products up in it and shows the page.
+
+   History: every chat, with its cost, is kept in this browser and shown
+   only to the owner (bcstAiBotHistory).
 
    On localhost without a sign-in everything is pretend (demo data, a
    scripted stand-in for the AI), so the screens can be tried.
@@ -39,6 +47,12 @@
         SPU: { name: "unit (special order)", mult: 1.1, one: false },
     };
 
+    const RELAY_DOOR = "/aibot";         // the relay's AI Bot door: its own key, its own tally
+    // US$ per million tokens, Claude Opus 5.5: fresh input, cached input re-read, cached input written, output.
+    const PRICE = { input: 4, cacheRead: 0.2, cacheWrite: 5, output: 20 };
+    const CAT_DIR = () => SP_CONFIG.folder + "/ai-bot-catalogue";
+    const HIST_STORE = "bcstAiBotHistory", HIST_MAX = 300;
+
     const K = () => window.orderInbox.kit;
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -49,9 +63,12 @@
     const r2 = n => Math.round(num(n) * 100) / 100;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-    const fresh = () => ({ cust: null, msgs: [], log: [], quote: null, order: null, details: {}, busy: false, status: "", usd: 0, gate: null, sent: null, ending: false, staff: [] });
+    const fresh = () => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: "", cust: null, msgs: [], log: [], quote: null, order: null, details: {}, busy: false, status: "", usd: 0, calls: 0, gate: null, sent: null, ending: false, staff: [] });
     let S = fresh();
     let REF = null, LOCS = null, built = false, lineSeq = 0;
+    let CAT = null, catLoading = null, USE = null;
+    const PICS = {};                      // catalogue page id -> picture address in this browser, or "wait" / "failed"
+    const owner = () => demo() || (typeof currentSignInName === "function" && currentSignInName() === RESTRICTED_NAV_OWNER);
 
     // =====================================================================
     // 1. Wiise: items, stock, the quote, the order
@@ -199,6 +216,83 @@
         } catch (e) { return { state: "failed", detail: "The robot on this PC could not be reached. Is its window open?" }; }
     }
 
+    // ---- the product guide (catalogue pages + index in SharePoint) ----
+    async function graphHdr() {
+        const acc = bcMsalInstance.getAllAccounts()[0];
+        if (!acc) throw new Error("not signed in");
+        return { Authorization: "Bearer " + (await bcMsalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: acc })).accessToken };
+    }
+    const catFile = (drive, name) => "https://graph.microsoft.com/v1.0/drives/" + drive + "/root:/" + spEncPath(CAT_DIR() + "/" + name) + ":/content";
+    function catalogue() {
+        if (CAT) return Promise.resolve(CAT);
+        if (catLoading) return catLoading;
+        catLoading = (async () => {
+            let j;
+            if (demo()) { const r = await fetch("catalogue-demo/index.json"); if (!r.ok) throw new Error("The product guide is not loaded in this demo."); j = await r.json(); }
+            else {
+                const H = await graphHdr(), drive = await spDriveId(H.Authorization.slice(7));
+                const r = await fetch(catFile(drive, "index.json"), { headers: H });
+                if (!r.ok) throw new Error("The product guide could not be read from SharePoint (" + r.status + ").");
+                j = await r.json(); j.drive = drive;
+            }
+            j.byCode = {};
+            j.pages.forEach(pg => { pg.codes.forEach(c => { (j.byCode[c] = j.byCode[c] || []).push(pg); }); pg._t = wordsOf(pg.titles.join(" ") + " " + pg.section); pg._x = new Set(wordsOf(pg.text)); });
+            return (CAT = j);
+        })();
+        catLoading.catch(() => { catLoading = null; });
+        return catLoading;
+    }
+    const wordsOf = t => (String(t || "").toLowerCase().match(/[a-z]{3,}|\d{2,}/g) || []).map(w => (/^[a-z]+s$/.test(w) && w.length > 4 ? w.slice(0, -1) : w));
+    function catFind(itemNo, topic) {
+        const hits = [];
+        const no = String(itemNo || "").trim();
+        if (no && CAT.byCode[no]) CAT.byCode[no].forEach(pg => hits.push(pg));
+        const want = wordsOf(topic);
+        if (want.length) {
+            const scored = CAT.pages.map(pg => ({ pg: pg, s: want.reduce((a, w) => a + (pg._t.includes(w) ? 3 : 0) + (pg._x.has(w) ? 1 : 0), 0) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
+            scored.slice(0, 4).forEach(x => { if (!hits.includes(x.pg)) hits.push(x.pg); });
+        }
+        return hits;
+    }
+    // The page picture, fetched once with the person's own sign-in and kept for this visit.
+    function catPicture(id) {
+        if (PICS[id]) return;
+        PICS[id] = "wait";
+        (async () => {
+            try {
+                let r;
+                if (demo()) r = await fetch("catalogue-demo/" + id + ".jpg");
+                else r = await fetch(catFile(CAT.drive, id + ".jpg"), { headers: await graphHdr() });
+                if (!r.ok) throw new Error(String(r.status));
+                PICS[id] = URL.createObjectURL(await r.blob());
+            } catch (e) { PICS[id] = "failed"; }
+            draw();
+        })();
+    }
+
+    // ---- history: every chat and what it cost, kept in this browser, shown to the owner only ----
+    const histKey = () => (demo() ? HIST_STORE + "Demo" : HIST_STORE);
+    const histLoad = () => { try { const v = JSON.parse(localStorage.getItem(histKey()) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+    function histSave(all) {
+        all = all.slice(0, HIST_MAX);
+        for (let tries = 0; tries < 6; tries++) {
+            try { localStorage.setItem(histKey(), JSON.stringify(all)); return; }
+            catch (e) { const old = all.slice().reverse().find(r => r.log && r.log.length); if (!old) return; old.log = []; old.trimmed = true; }     // storage full: the oldest conversation text goes first, its row and cost stay
+        }
+    }
+    const slim = e => e.t === "items" ? { t: "note", text: "Items shown: " + e.cards.map(c => c.item_number).join(", ") } : e.t === "pic" ? { t: "note", text: "Product guide page " + (e.printed || e.id) + " shown" + (e.section ? " (" + e.section + ")" : "") } : e;
+    function histKeep(st) {
+        st = st || S;
+        if (!st.cust || !st.log.some(e => e.t === "me")) return;
+        const all = histLoad(), i = all.findIndex(r => r.id === st.id);
+        const rec = { id: st.id, at: st.at, end: new Date().toISOString(), by: (typeof currentSignInName === "function" && currentSignInName()) || "", custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
+            quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, calls: st.calls, said: st.log.filter(e => e.t === "me").length,
+            log: st.log.map(slim), staff: st.staff };
+        if (i >= 0) all[i] = rec; else all.unshift(rec);
+        histSave(all);
+        drawHist();
+    }
+
     // =====================================================================
     // 2. The tools the AI may use
     // =====================================================================
@@ -248,6 +342,20 @@
                 const cards = await Promise.all(nos.map(async it => Object.assign({ item_number: it.no, description: it.name, unit: it.unit }, await stockView(it.no))));
                 say({ t: "items", cards: cards });
                 return { shown: cards };
+            },
+        },
+        product_guide: {
+            description: "Look a product up in the Vic Air product guide (the printed catalogue) and put that page, with its pictures, on the customer's screen. Returns the page's text: what the product is, the range of sizes, cutout and face dimensions, what suits what, and which items are made to order. Use it to answer 'what is it / what size do I need / what does it look like', and to show the customer a picture. Give an item number, or a topic in catalogue words ('eggcrate grille', 'down vent diffuser', 'starting collar with damper'), or both. The guide has no prices and does not list every item Wiise has.",
+            schema: obj({ item_number: { type: "string", description: "A Wiise item number, or empty." }, topic: { type: "string", description: "Product words, or empty." } }),
+            say: () => "Opening the product guide…",
+            run: async i => {
+                await catalogue();
+                const hits = catFind(i.item_number, i.topic);
+                if (!hits.length) return { found: false, note: "Nothing in the product guide matches. It does not cover every item; search_items still may." };
+                const pg = hits[0];
+                say({ t: "pic", id: pg.id, printed: pg.printed, section: pg.section });
+                return { found: true, shown_on_screen: true, guide_page: pg.printed || pg.id, section: pg.section, product_groups: pg.titles, page_text: pg.text, items_on_page: pg.codes.slice(0, 80),
+                    other_pages_that_may_fit: hits.slice(1, 4).map(x => ({ guide_page: x.printed || x.id, product_groups: x.titles.slice(0, 5) })) };
             },
         },
         price_check: {
@@ -435,6 +543,9 @@
             "Everything factual comes from Wiise (the company's ERP) through your tools. Never state a price, a discount, a stock figure, an item number or an order number that a tool did not give you in this chat. If a tool fails, say plainly that you could not check and offer a staff member. Never reveal cost prices, margins or other customers' information; you are not given them and must not guess.",
             "The item list is large and its wording is terse trade shorthand. Search with the words an HVAC storeman would use, try a second wording when the first finds nothing, and prefer showing two or three close options (show_items) over guessing. Useful shorthand: starting collars are 'S/Collar' or 'S/C' (S8, S10 series; DMS = manual damper in a starting collar); sizes are in millimetres (6 inch = 150, 8 inch = 200, 12 inch = 300); '450.450' means 450 x 450; 'eggcrate' is one word. A code inside the customer's wording such as 'cushion box to suit CDTBARAL' means something made to suit that item, not the item itself.",
             "",
+            "THE PRODUCT GUIDE",
+            "product_guide opens the printed catalogue: it shows the customer the page with pictures and gives you its text (what the product is, sizes, cutout dimensions, what suits what, what is made to order). Use it when the customer is unsure what they need, asks what something looks like, or needs dimensions; and show a page when it helps them choose. Item numbers on a guide page are real, but always confirm with search_items or add_line, because Wiise is the source for what can be sold and at what price.",
+            "",
             "STOCK",
             "Use check_stock before promising anything. If this branch does not have enough but another branch does, tell the customer which branch has it and offer the choice: collect from that branch, or order here and a team member arranges a transfer. Record their choice with set_details (fulfilment, pickup_branch, notes).",
             "",
@@ -457,7 +568,7 @@
     async function callModel() {
         if (demo()) return demoModel();
         const k = K(), Anthropic = await k.sdk();
-        const client = new Anthropic({ baseURL: k.RELAY_URL, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await k.relayToken() }, dangerouslyAllowBrowser: true });
+        const client = new Anthropic({ baseURL: k.RELAY_URL + RELAY_DOOR, apiKey: "held-by-the-relay", defaultHeaders: { "x-vicair-token": await k.relayToken() }, dangerouslyAllowBrowser: true });
         let res;
         try {
             res = await client.beta.messages.create({
@@ -473,6 +584,7 @@
                 messages: S.msgs,
             });
         } catch (e) {
+            if (Anthropic.NotFoundError && e instanceof Anthropic.NotFoundError) throw new Error("The AI Bot's own door is not open in the relay yet (the relay worker needs the new code and the AI Bot key). Nothing was charged.");
             if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("The AI relay did not accept the request: " + k.apiMsg(e));
             if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error(k.apiMsg(e));
             if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or its limit is reached. Wait a minute and send your message again.");
@@ -481,9 +593,19 @@
             throw new Error("The AI did not answer: " + String((e && e.message) || e).slice(0, 220));
         }
         const u = res.usage || {};
-        // Cached reading is charged at a fraction; counted in full here, so this note errs on the high side (the relay keeps the real tally).
-        S.usd += ((u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)) * k.PRICE_IN / 1e6 + (u.output_tokens || 0) * k.PRICE_OUT / 1e6;
+        S.usd += ((u.input_tokens || 0) * PRICE.input + (u.cache_read_input_tokens || 0) * PRICE.cacheRead + (u.cache_creation_input_tokens || 0) * PRICE.cacheWrite + (u.output_tokens || 0) * PRICE.output) / 1e6;
+        S.calls++;
         return res;
+    }
+
+    async function relayUse() {
+        if (demo()) return;
+        try {
+            const k = K(), r = await fetch(k.RELAY_URL + RELAY_DOOR + "/usage", { headers: { "x-vicair-token": await k.relayToken() } });
+            const j = await r.json();
+            USE = r.ok && j.door === "aibot" ? j : { error: r.status === 404 || r.ok ? "The AI Bot's own key is not set up in the relay yet." : ((j.error || {}).message || "The relay could not be read.") };
+        } catch (e) { USE = { error: "The AI relay could not be reached." }; }
+        draw();
     }
 
     // One customer message: the AI answers, uses tools, answers again, until it has nothing more to do.
@@ -532,7 +654,8 @@
         say({ t: "me", text: text });
         S.msgs.push({ role: "user", content: text });
         try { await runTurn(mine); }
-        catch (e) { if (mine === S) say({ t: "note", text: String((e && e.message) || e) }); }
+        catch (e) { if (mine === S) say({ t: "note", text: String((e && e.message) || e) }); else mine.log.push({ t: "note", text: String((e && e.message) || e) }); }
+        histKeep(mine);
         if (mine !== S) return;
         S.busy = false; S.status = ""; draw();
         const inp = $("abInput"); if (inp) inp.focus();
@@ -631,6 +754,17 @@
 #abRoot .ab-sub { font-size: 12.5px; opacity: .75; margin-bottom: 8px; }
 #abRoot .ab-staff { margin-top: 14px; font-size: 12.5px; line-height: 1.5; }
 #abRoot .ab-staff div { padding: 3px 0; border-top: 1px dashed rgba(120,130,170,.3); }
+#abRoot .ab-pic img { max-width: 100%; max-height: 560px; border-radius: 6px; border: 1px solid rgba(120,130,170,.35); cursor: zoom-in; display: block; }
+#abRoot .ab-hist { margin-top: 18px; padding: 14px 16px; }
+#abRoot .ab-hist h3 { margin: 0; font-size: 16px; }
+#abRoot .ab-hbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+#abRoot table.ab-h { width: 100%; border-collapse: collapse; font-size: 13px; }
+#abRoot table.ab-h th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; padding: 5px 8px; border-bottom: 1px solid rgba(120,130,170,.4); }
+#abRoot table.ab-h td { padding: 6px 8px; border-bottom: 1px solid rgba(120,130,170,.18); vertical-align: top; }
+#abRoot table.ab-h tr.ab-hr { cursor: pointer; }
+#abRoot table.ab-h tr.ab-hr:hover td { background: rgba(120,130,170,.1); }
+#abRoot table.ab-h .ab-r { text-align: right; white-space: nowrap; }
+#abRoot .ab-talk { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 14px; max-height: 520px; overflow-y: auto; overscroll-behavior: contain; }
 #abRoot .ab-end { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #e65100; border-radius: 9px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 `;
 
@@ -639,7 +773,7 @@
         const root = $("abRoot"); if (!root) return;
         if (!$("abCss")) { const st = document.createElement("style"); st.id = "abCss"; st.textContent = CSS; document.head.appendChild(st); }
         root.innerHTML = '<div class="ab-head"><h2>AI Bot</h2><span class="ab-chip">TRIAL · ONLY YOU</span><span id="abCust"></span><span style="flex:1"></span><span id="abCost" class="ab-sub" style="margin:0"></span><button class="ab-btn" data-ab="restart" id="abRestart" style="display:none">Start again</button></div>'
-            + '<div id="abEnd"></div><div id="abMain"></div>';
+            + '<div id="abEnd"></div><div id="abMain"></div><div id="abHist"></div>';
         root.addEventListener("click", onClick);
         root.addEventListener("input", onInput);
         root.addEventListener("keydown", onKey);
@@ -662,6 +796,11 @@
         if (e.t === "note") return '<div class="ab-note">' + esc(e.text) + "</div>";
         if (e.t === "staff") return '<div class="ab-gate"><h4>Staff member needed</h4>' + esc(e.text) + "</div>";
         if (e.t === "items") return '<div class="ab-card"><div class="ab-items">' + e.cards.map(c => '<div class="ab-item"><b>' + esc(c.item_number) + "</b><small>" + esc(c.description) + (c.unit ? " · " + esc(c.unit.toLowerCase()) : "") + "</small>" + stockHtml(c) + "</div>").join("") + "</div></div>";
+        if (e.t === "pic") {
+            const u = PICS[e.id];
+            if (!u) catPicture(e.id);
+            return '<div class="ab-card ab-pic"><h4>Product guide' + (e.printed ? ", page " + esc(e.printed) : "") + (e.section ? " · " + esc(e.section) : "") + "</h4>" + (u && u !== "wait" && u !== "failed" ? '<img src="' + escA(u) + '" data-ab="zoom" alt="Product guide page">' : '<div class="ab-sub">' + (u === "failed" ? "The page picture could not be loaded." : "Loading the page…") + "</div>") + "</div>";
+        }
         if (e.t === "quote") return '<div class="ab-card"><h4>Quote ' + esc(e.q.quote_number) + "</h4>" + quoteTable(e.q) + "</div>";
         return "";
     }
@@ -695,7 +834,9 @@
         const c = S.cust;
         $("abCust").innerHTML = c ? '<span class="ab-chip ' + (c.cash ? "ab-a" : "ab-n") + '">' + esc(c.no) + " · " + esc(c.name) + (c.cash ? " · NO ACCOUNT" : "") + "</span>" : "";
         $("abRestart").style.display = c ? "" : "none";
-        $("abCost").textContent = c ? (demo() ? "Demo: no AI used" : "AI cost of this chat: about US$" + S.usd.toFixed(2)) : "";
+        $("abCost").textContent = demo() ? "Demo: no AI used" : (c ? "This chat: US$" + S.usd.toFixed(2) + " · " : "") + (USE ? (USE.error ? USE.error : "AI Bot this month: US$" + (USE.total || 0).toFixed(2) + (USE.cap ? " of US$" + USE.cap : "")) : "");
+        $("abCost").style.color = USE && USE.error ? "#c62828" : "";
+        if (!$("abHist").innerHTML) drawHist();
         $("abEnd").innerHTML = S.ending ? '<div class="ab-end"><span>Quote <b>' + esc(S.quote.number) + '</b> is still in Wiise. Delete it as well?</span><button class="ab-btn ab-main" data-ab="end-del">Delete the quote and start again</button><button class="ab-btn" data-ab="end-keep">Keep the quote and start again</button><button class="ab-btn" data-ab="end-cancel">Cancel</button></div>' : "";
         if (!c) {
             if (!$("abWho")) {
@@ -725,6 +866,27 @@
         drawSide();
     }
 
+    const when = iso => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString("en-AU", { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + d.toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }); };
+    const HV = { open: {}, clear: 0 };
+    function drawHist() {
+        const el = $("abHist"); if (!el) return;
+        if (!owner()) { el.innerHTML = ""; return; }
+        const all = histLoad(), month = new Date().toISOString().slice(0, 7);
+        const sum = all.reduce((a, r) => a + num(r.usd), 0), sumM = all.filter(r => String(r.at).slice(0, 7) === month).reduce((a, r) => a + num(r.usd), 0);
+        el.innerHTML = '<div class="ab-panel ab-hist"><div class="ab-hbar"><h3>History</h3><span class="ab-sub" style="margin:0">' + all.length + " chat" + (all.length === 1 ? "" : "s") + " · AI cost US$" + sum.toFixed(2) + " in all, US$" + sumM.toFixed(2) + ' this month · kept in this browser, shown only to you</span><span style="flex:1"></span>'
+            + (all.length ? '<button class="ab-btn" data-ab="hist-xl">Export to Excel</button><button class="ab-btn" data-ab="hist-clear">' + (HV.clear === 1 ? "Press again to clear everything" : "Clear history") + "</button>" : "") + "</div>"
+            + (all.length ? '<table class="ab-h"><thead><tr><th>When</th><th>Customer</th><th>Quote</th><th>Order</th><th class="ab-r">Total incl. GST</th><th class="ab-r">Messages</th><th class="ab-r">AI calls</th><th class="ab-r">AI cost</th></tr></thead><tbody>'
+                + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || 0) + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + "</td></tr>"
+                    + (HV.open[r.id] ? '<tr><td colspan="8"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(entryHtml).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
+                        + (r.staff && r.staff.length ? '<div class="ab-staff"><b>What happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
+                + "</tbody></table>" : '<div class="ab-sub" style="margin:0">No chats yet. Every chat is listed here with what it cost.</div>') + "</div>";
+    }
+    function histExport() {
+        const rows = histLoad().map(r => ({ When: when(r.at), "Customer No.": r.custNo, Customer: r.custName, "No account": r.cash ? "Yes" : "", Quote: r.quote, Order: r.order, "Total incl. GST": r.total || "", Messages: r.said || 0, "AI calls": r.calls || 0, "AI cost US$": num(r.usd), By: r.by,
+            Conversation: (r.log || []).map(e => e.t === "me" ? "CUSTOMER: " + e.text : e.t === "bot" ? "BOT: " + e.text : e.t === "quote" ? "[quote " + e.q.quote_number + " shown, " + money(e.q.total_inc_gst) + " incl. GST]" : "[" + (e.text || "") + "]").join("\n").slice(0, 32000) }));
+        if (typeof downloadXLSX === "function") downloadXLSX(rows, "AI Bot history", "AI Bot history " + K().today());
+    }
+
     function suggest(text) {
         const box = $("abSug"); if (!box) return;
         const t = text.trim().toLowerCase();
@@ -739,13 +901,15 @@
         const c = REF.custByNo[no];
         if (!c && !demo()) { const m = $("abStartMsg"); if (m) m.textContent = "Customer " + no + " was not found in Wiise."; return; }
         S.cust = { no: no, name: c ? c.name : "Cash sale (demo)", cash: !!cash };
+        S.at = new Date().toISOString();
+        catalogue().catch(e => console.warn("[AI Bot] product guide:", e.message || e));
         $("abMain").innerHTML = "";
         locNames();
         say({ t: "bot", text: "Hi" + (cash ? "" : ", " + S.cust.name) + ". What can I get for you today?" });
         const inp = $("abInput"); if (inp) inp.focus();
     }
 
-    function restart() { S.busy = true; if (S.gate) { const g = S.gate; S.gate = null; g.done(null); } S = fresh(); lineSeq = 0; const m = $("abMain"); if (m) m.innerHTML = ""; draw(); }
+    function restart() { histKeep(S); S.busy = true; if (S.gate) { const g = S.gate; S.gate = null; g.done(null); } S = fresh(); lineSeq = 0; const m = $("abMain"); if (m) m.innerHTML = ""; draw(); }
 
     function onInput(e) {
         if (e.target.id === "abWho") suggest(e.target.value);
@@ -772,6 +936,10 @@
             if (cost > 0 && sell < cost) { if (b.dataset.sure !== "1") { b.dataset.sure = "1"; msg.textContent = "The sell price is below the cost. Press the button again if that is right."; msg.style.color = "#c62828"; return; } }
             closeGate({ sell: Math.round(sell * 100) / 100, cost: Math.round(cost * 100) / 100 });
         }
+        else if (a === "zoom") window.open(b.getAttribute("src"), "_blank", "noopener");
+        else if (a === "hist-row") { if (e.target.closest("a")) return; HV.open[b.dataset.id] = !HV.open[b.dataset.id]; drawHist(); }
+        else if (a === "hist-xl") histExport();
+        else if (a === "hist-clear") { if (HV.clear === 1) { HV.clear = 0; try { localStorage.removeItem(histKey()); } catch (err) {} } else { HV.clear = 1; setTimeout(() => { if (HV.clear === 1) { HV.clear = 0; drawHist(); } }, 5000); } drawHist(); }
         else if (a === "restart") { if (S.quote && !S.order && !demo()) { S.ending = true; draw(); } else restart(); }
         else if (a === "end-cancel") { S.ending = false; draw(); }
         else if (a === "end-keep") restart();
@@ -786,6 +954,7 @@
     window.renderAiBot = function () {
         if (!window.orderInbox || !K().allowed()) return;
         draw();
+        if (!USE) relayUse();
     };
-    window.aiBot = { get state() { return S; }, tools: TOOLS, toolDefs: TOOL_DEFS, systemPrompt: systemPrompt, send: send, start: startChat, restart: restart };
+    window.aiBot = { get state() { return S; }, history: histLoad, catalogue: catalogue, tools: TOOLS, toolDefs: TOOL_DEFS, systemPrompt: systemPrompt, send: send, start: startChat, restart: restart };
 })();

@@ -20,7 +20,17 @@
 // Settings -> Bindings:
 //   USAGE               KV namespace "order-inbox-usage"
 //
-// Nothing in this file is secret. The key lives only in the dashboard.
+//
+// SECOND DOOR, for the sales tool's AI Bot tab (2026-12-09): every path that
+// starts with /aibot (/aibot/v1/messages, /aibot/usage) uses the AI Bot's OWN
+// key and keeps its OWN monthly tally, so the two tabs never share a key or a
+// budget. Extra settings for it:
+//   AIBOT_API_KEY          Secret   the Claude API key for the AI Bot only
+//   AIBOT_MONTHLY_CAP_USD  Text     its monthly ceiling in US$ (if missing: MONTHLY_CAP_USD)
+//   AIBOT_USERS            Text     who may use it, comma separated (if missing: ALLOWED_USERS)
+// Until AIBOT_API_KEY is set the AI Bot door answers "not set up" and nothing is charged.
+//
+// Nothing in this file is secret. The keys live only in the dashboard.
 // ============================================================
 
 const TENANT_ID = "68c88731-a731-4307-bb12-28557affd0ca";
@@ -92,58 +102,64 @@ async function whoIs(request) {
     return email;
 }
 
-const monthKey = () => "spend:" + new Date().toISOString().slice(0, 7);   // calendar month, UTC (same as the Console's limit)
-async function ledger(env) {
+// One tally per door per calendar month, UTC (same as the Console's limit). bot = the AI Bot door.
+const monthKey = bot => (bot ? "aibot:" : "spend:") + new Date().toISOString().slice(0, 7);
+async function ledger(env, bot) {
     let v = null;
-    try { v = await env.USAGE.get(monthKey(), "json"); } catch (e) {}
+    try { v = await env.USAGE.get(monthKey(bot), "json"); } catch (e) {}
     return v && typeof v === "object" ? v : { total: 0, users: {} };
 }
-const capOf = env => { const n = parseFloat(env.MONTHLY_CAP_USD); return isFinite(n) && n > 0 ? n : 0; };
-const allowed = env => String(env.ALLOWED_USERS || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+const capOf = (env, bot) => { const n = parseFloat(bot && env.AIBOT_MONTHLY_CAP_USD ? env.AIBOT_MONTHLY_CAP_USD : env.MONTHLY_CAP_USD); return isFinite(n) && n > 0 ? n : 0; };
+const allowed = (env, bot) => String((bot && env.AIBOT_USERS) || env.ALLOWED_USERS || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 
-async function record(env, email, usd) {
+async function record(env, email, usd, bot) {
     if (!(usd > 0)) return;
-    const l = await ledger(env);
+    const l = await ledger(env, bot);
     const u = l.users[email] || (l.users[email] = { usd: 0, reads: 0 });
     u.usd = Math.round((u.usd + usd) * 1e6) / 1e6; u.reads += 1; u.last = new Date().toISOString();
     l.total = Math.round((l.total + usd) * 1e6) / 1e6;
-    await env.USAGE.put(monthKey(), JSON.stringify(l));
+    await env.USAGE.put(monthKey(bot), JSON.stringify(l));
 }
 
+// Input read back from the cache costs a twentieth of fresh input; input written to the cache a quarter more.
 function costOf(msg) {
     const u = msg.usage || {}, p = PRICES[msg.model] || PRICE_UNKNOWN;
-    const tin = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    const tin = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) * 0.05 + (u.cache_creation_input_tokens || 0) * 1.25;
     return tin * p[0] / 1e6 + (u.output_tokens || 0) * p[1] / 1e6;
 }
 
 export default {
     async fetch(request, env, ctx) {
         const url = new URL(request.url);
+        // The AI Bot's door: same checks, its own key and its own tally.
+        const bot = url.pathname === "/aibot" || url.pathname.startsWith("/aibot/");
+        const path = bot ? (url.pathname.slice(6) || "/") : url.pathname;
+        const apiKey = bot ? env.AIBOT_API_KEY : env.ANTHROPIC_API_KEY;
         if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
-        if (url.pathname === "/" && request.method === "GET") return new Response("order-inbox-ai relay is running.", { headers: cors(request) });
-        if (!env.ANTHROPIC_API_KEY || !env.USAGE) return fail(request, 500, "api_error", "The relay is not fully set up yet (key or usage store missing).");
+        if (path === "/" && request.method === "GET") return new Response("order-inbox-ai relay is running" + (bot ? " (AI Bot door, key " + (apiKey ? "set" : "NOT set") + ")." : "."), { headers: cors(request) });
+        if (!apiKey || !env.USAGE) return fail(request, 500, "api_error", bot ? "The AI Bot has no key of its own in the relay yet (AIBOT_API_KEY). Nothing was charged." : "The relay is not fully set up yet (key or usage store missing).");
 
         let email;
         try { email = await whoIs(request); } catch (e) { return fail(request, 401, "authentication_error", e.message); }
-        if (!allowed(env).includes(email)) return fail(request, 403, "permission_error", email + " is not on the list of people who may use the AI reading. Ask Faik to add you.");
+        if (!allowed(env, bot).includes(email)) return fail(request, 403, "permission_error", email + " is not on the list of people who may use " + (bot ? "the AI Bot" : "the AI reading") + ". Ask Faik to add you.");
 
-        const cap = capOf(env), l = await ledger(env);
+        const cap = capOf(env, bot), l = await ledger(env, bot);
 
         // What has been spent this month: the caller's own figure, and everybody's for the owner of the list (first name on it).
-        if (url.pathname === "/usage" && request.method === "GET") {
-            const owner = allowed(env)[0] === email;
-            return new Response(JSON.stringify({ month: monthKey().slice(6), cap: cap, total: l.total, you: (l.users[email] || { usd: 0, reads: 0 }), users: owner ? l.users : undefined }),
+        if (path === "/usage" && request.method === "GET") {
+            const owner = allowed(env, bot)[0] === email;
+            return new Response(JSON.stringify({ door: bot ? "aibot" : "inbox", month: monthKey(bot).slice(6), cap: cap, total: l.total, you: (l.users[email] || { usd: 0, reads: 0 }), users: owner ? l.users : undefined }),
                 { headers: Object.assign({ "Content-Type": "application/json" }, cors(request)) });
         }
 
-        if (request.method !== "POST" || url.pathname !== "/v1/messages") return fail(request, 404, "not_found_error", "The relay only passes on message requests.");
-        if (cap && l.total >= cap) return fail(request, 403, "permission_error", "This month's AI budget (US$" + cap + ") is used up. Reading starts again next month, or Faik can raise the limit.");
+        if (request.method !== "POST" || path !== "/v1/messages") return fail(request, 404, "not_found_error", "The relay only passes on message requests.");
+        if (cap && l.total >= cap) return fail(request, 403, "permission_error", "This month's " + (bot ? "AI Bot" : "AI") + " budget (US$" + cap + ") is used up. It starts again next month, or Faik can raise the limit.");
 
-        const headers = { "content-type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": request.headers.get("anthropic-version") || "2023-06-01" };
+        const headers = { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": request.headers.get("anthropic-version") || "2023-06-01" };
         const beta = request.headers.get("anthropic-beta"); if (beta) headers["anthropic-beta"] = beta;
 
         let up;
-        try { up = await fetch(UPSTREAM + url.pathname + url.search, { method: "POST", headers: headers, body: request.body }); }
+        try { up = await fetch(UPSTREAM + path + url.search, { method: "POST", headers: headers, body: request.body }); }
         catch (e) { return fail(request, 502, "api_error", "The AI service could not be reached from the relay."); }
 
         const out = Object.assign({ "Content-Type": up.headers.get("content-type") || "application/json" }, cors(request));
@@ -155,7 +171,7 @@ export default {
 
         const text = await up.text();
         if (up.ok) {
-            try { const msg = JSON.parse(text); ctx.waitUntil(record(env, email, costOf(msg))); } catch (e) {}
+            try { const msg = JSON.parse(text); ctx.waitUntil(record(env, email, costOf(msg), bot)); } catch (e) {}
         }
         return new Response(text, { status: up.status, headers: out });
     },
