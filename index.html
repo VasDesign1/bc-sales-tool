@@ -16145,6 +16145,13 @@ function docMatchesFilters(d) {
     }
     return true;
 }
+// Posted documents the drill-down trees may show: inside the toolbar
+// From / To range and matching the salesperson / branch filters, so a
+// tree always covers the same period as the tiles and tables above it.
+function postedDocsInView() {
+    const inRange = getDateRangePredicate();
+    return allPostedDocs().filter(d => inRange(d.postingDate) && docMatchesFilters(d));
+}
 function _finalizeTree(roots, grandTotal) {
     const walk = (n) => {
         n.gp = n.sales - n.cost;
@@ -16171,7 +16178,7 @@ function buildCustomerDrillTree(customer) {
     const etMap = new Map();
     const dtByEt = new Map();      // entryType -> Map<docType, dtNode>
     const docByEtDt = new Map();   // entryType|docType -> Map<docId, docNode>
-    const docs = allPostedDocs().filter(d => d.customerNumber === customer.customerNumber).filter(docMatchesFilters);
+    const docs = postedDocsInView().filter(d => d.customerNumber === customer.customerNumber);
     for (const d of docs) {
         for (const ln of d.lines) {
             if (!lineMatchesFilters(ln)) continue;
@@ -16221,7 +16228,7 @@ function buildEOMDrillTree() {
     const custMap = new Map();
     const dtByCust = new Map();           // custKey -> Map<docType, dtNode>
     const docByCustDt = new Map();        // custKey|docType -> Map<docId, docNode>
-    const docs = allPostedDocs().filter(docMatchesFilters);
+    const docs = postedDocsInView();
     const gpFilterActive = state.eomGpLow || state.eomGpHigh;
     const gpMatches = (sales, cost) => {
         if (!sales) return false;
@@ -16290,7 +16297,7 @@ function buildBranchDrillTree(_invoices) {
     const locMap = new Map();
     const dtByLoc = new Map();
     const docByLocDt = new Map();
-    const docs = allPostedDocs().filter(docMatchesFilters);
+    const docs = postedDocsInView();
     for (const d of docs) {
         for (const ln of d.lines) {
             // lineMatchesFilters covers location + item + rentals toggle —
@@ -16341,7 +16348,7 @@ function buildSalespersonDrillTree(_invoices) {
     const etBySpCust = new Map();      // sp|cust -> Map<entryType, node>
     const dtBySpCustEt = new Map();    // sp|cust|et -> Map<docType, node>
     const docBySpCustEtDt = new Map(); // sp|cust|et|dt -> Map<docId, node>
-    const docs = allPostedDocs().filter(docMatchesFilters);
+    const docs = postedDocsInView();
     for (const d of docs) {
         const sp = d.salesperson || "(unassigned)";
         let spNode = spMap.get(sp);
