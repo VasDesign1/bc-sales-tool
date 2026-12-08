@@ -1755,7 +1755,7 @@
     const HIST_GROUPS = [
         { id: "email", label: "Email", cols: [["ts", "Read", 8], ["status", "Status", 8.5], ["by", "User", 5], ["subject", "Email", 19]], keep: ["ts", "status"] },
         { id: "order", label: "Order", cols: [["so", "Sales order", 8.5], ["ext", "Ext. Doc. No.", 8], ["cust", "Customer", 14], ["lines", "Lines", 4, 1], ["date", "Delivery", 6]], keep: ["so", "cust"] },
-        { id: "docs", label: "Documents", cols: [["confirm", "Conf", 5], ["pick", "Pick", 5], ["work", "Work", 5]], keep: ["docs"], extra: [["docs", "Sent", 6]] },
+        { id: "docs", label: "Documents", cols: [["confirm", "Confirmation", 8], ["pick", "Pick instructions", 9.5], ["work", "Work order", 7]], keep: ["docs"], extra: [["docs", "Sent", 6]] },
         { id: "ai", label: "AI", cols: [["usd", "Cost", 5, 1], ["reads", "Reads", 4, 1]], keep: ["usd"] },
     ];
     const HIST_GSTORE = "bcstOrderInboxHistGroups";
@@ -1785,10 +1785,10 @@
     const histFiltered = () => { const f = S.histF || {}; return !!(f.st || f.by || f.cust || f.per || (S.histQ || "").trim()); };
     function histHeadHtml() {
         const so = S.histSort || { k: "ts", d: -1 };
-        return '<tr><th class="oi-caret"></th>' + HIST_GROUPS.map(g => { const open = histGroupsOpen[g.id], n = histGroupCols(g).length; return '<th class="oi-grp" data-act="hgrp" data-g="' + g.id + '" colspan="' + n + '" title="' + (open ? "Click to fold this group down to its main columns" : "Click to show all the columns of this group") + '">' + (open ? "▾ " : "▸ ") + g.label + "</th>"; }).join("") + "</tr>"
-            + '<tr class="oi-sub"><th class="oi-caret"></th>' + histCols().map(c => '<th data-act="hsort" data-k="' + c.k + '" data-g="' + c.g + '"' + (c.num ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;">' + c.label + (so.k === c.k ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("") + "</tr>";
+        return "<tr>" + HIST_GROUPS.map(g => { const open = histGroupsOpen[g.id], n = histGroupCols(g).length; return '<th class="oi-grp" data-act="hgrp" data-g="' + g.id + '" colspan="' + n + '" title="' + (open ? "Click to fold this group down to its main columns" : "Click to show all the columns of this group") + '">' + (open ? "▾ " : "▸ ") + g.label + "</th>"; }).join("") + "</tr>"
+            + '<tr class="oi-sub">' + histCols().map(c => '<th data-act="hsort" data-k="' + c.k + '" data-g="' + c.g + '"' + (c.num ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;">' + c.label + (so.k === c.k ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("") + "</tr>";
     }
-    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0) + 2; return '<col style="width:' + (200 / tot).toFixed(2) + '%">' + cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
+    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0); return cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
     // The User and Customer lists hold whoever and whatever is in the history right now.
     function histFilterSync() {
         const f = S.histF || (S.histF = {}), all = histAll();
@@ -1824,8 +1824,8 @@
                 usd: () => '<td class="num">' + money(r.usd) + "</td>",
                 reads: () => '<td class="num">' + (r.reads || 1) + "</td>",
             };
-            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td class="oi-caret">' + (open ? "▼" : "▶") + "</td>" + cols.map(c => cell[c.k]()).join("") + "</tr>"
-                + (open ? '<tr class="oi-histd"><td colspan="' + (cols.length + 1) + '"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
+            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '" title="' + (open ? "Click to close the details" : "Click to open the details") + '">' + cols.map(c => cell[c.k]()).join("") + "</tr>"
+                + (open ? '<tr class="oi-histd"><td colspan="' + cols.length + '"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
                     + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
                     + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
                     + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + (r.ext ? " · <strong>External Doc. No.:</strong> " + esc(r.ext) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
@@ -1835,7 +1835,7 @@
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "")
                     + (stt === "created" ? '<div style="margin-top:6px;"><strong>Emailed documents:</strong> ' + DOC_LIST.map(d => { const x = docState(r, d[0]); return d[2] + ": " + (!x ? "not sent" : x.state === "sent" ? "sent " + esc(when(x.at)) + " to " + esc(x.to || "") + (x.by ? " by " + esc(x.by) : "") : x.state === "practice" ? "practice run " + esc(when(x.at)) + " (nothing sent)" : "FAILED " + esc(when(x.at)) + " (" + esc(x.detail || "") + ")"); }).join(" · ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="' + (histCols().length + 1) + '" class="oi-sub" style="padding:14px;">' + (histFiltered() ? "Nothing in the history matches the search and filters." : "Nothing read yet.") + "</td></tr>";
+        }).join("") : '<tr><td colspan="' + histCols().length + '" class="oi-sub" style="padding:14px;">' + (histFiltered() ? "Nothing in the history matches the search and filters." : "Nothing read yet.") + "</td></tr>";
     }
     // Clearing the history is the owner's alone, even once other people have the tab.
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
