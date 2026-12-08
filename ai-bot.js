@@ -919,7 +919,7 @@
         $("abRestart").style.display = c ? "" : "none";
         const onTest = K().aiMode("bot") === "test";
         K().aiSwitchFill($("abAiSwitch"), "bot", "ab-btn");
-        $("abCost").textContent = demo() ? "Demo: no AI used" : (c ? "This chat: US$" + S.usd.toFixed(2) + " · " : "") + (onTest ? "your test key, relay not used" : USE ? (USE.error ? USE.error : "AI Bot this month: US$" + (USE.total || 0).toFixed(2) + (USE.cap ? " of US$" + USE.cap : "")) : "");
+        $("abCost").textContent = demo() ? "Demo: no AI used" : (c ? "This chat: US$" + S.usd.toFixed(2) + " · " : "") + (onTest ? "your test key: US$" + histLoad().filter(r => r.key === "test" && String(r.at).slice(0, 7) === new Date().toISOString().slice(0, 7)).reduce((a, r) => a + num(r.usd), 0).toFixed(2) + " this month (from History)" : USE ? (USE.error ? USE.error : "AI Bot this month: US$" + (USE.total || 0).toFixed(2) + (USE.cap ? " of US$" + USE.cap : "")) : "");
         $("abCost").style.color = onTest ? "#e65100" : USE && USE.error ? "#c62828" : "";
         if (!$("abHist").innerHTML) drawHist();
         $("abEnd").innerHTML = S.ending ? '<div class="ab-end"><span>Quote <b>' + esc(S.quote.number) + '</b> is still in Wiise. Delete it as well?</span><button class="ab-btn ab-main" data-ab="end-del">Delete the quote and start again</button><button class="ab-btn" data-ab="end-keep">Keep the quote and start again</button><button class="ab-btn" data-ab="end-cancel">Cancel</button></div>' : "";
@@ -957,8 +957,8 @@
         const el = $("abHist"); if (!el) return;
         if (!owner()) { el.innerHTML = ""; return; }
         const all = histLoad(), month = new Date().toISOString().slice(0, 7);
-        const sum = all.reduce((a, r) => a + num(r.usd), 0), sumM = all.filter(r => String(r.at).slice(0, 7) === month).reduce((a, r) => a + num(r.usd), 0);
-        el.innerHTML = '<div class="ab-panel ab-hist"><div class="ab-hbar"><h3>History</h3><span class="ab-sub" style="margin:0">' + all.length + " chat" + (all.length === 1 ? "" : "s") + " · AI cost US$" + sum.toFixed(2) + " in all, US$" + sumM.toFixed(2) + ' this month · kept in SharePoint (ai-bot-history), shown only to you' + (HIST.state === "loading" ? " · reading…" : HIST.saving ? " · saving…" : "") + '</span><span style="flex:1"></span>'
+        const sum = all.reduce((a, r) => a + num(r.usd), 0), sumT = all.filter(r => r.key === "test").reduce((a, r) => a + num(r.usd), 0), sumM = all.filter(r => String(r.at).slice(0, 7) === month).reduce((a, r) => a + num(r.usd), 0);
+        el.innerHTML = '<div class="ab-panel ab-hist"><div class="ab-hbar"><h3>History</h3><span class="ab-sub" style="margin:0">' + all.length + " chat" + (all.length === 1 ? "" : "s") + " · AI cost US$" + sum.toFixed(2) + " in all, US$" + sumM.toFixed(2) + " this month" + (sumT ? " (relay US$" + (sum - sumT).toFixed(2) + ", your test key US$" + sumT.toFixed(2) + ")" : "") + " · kept in SharePoint (ai-bot-history), shown only to you" + (HIST.state === "loading" ? " · reading…" : HIST.saving ? " · saving…" : "") + '</span><span style="flex:1"></span>'
             + (HIST.state === "error" ? '<button class="ab-btn" data-ab="hist-retry">Try again</button>' : "")
             + (all.length ? '<button class="ab-btn" data-ab="hist-xl">Export to Excel</button><button class="ab-btn" data-ab="hist-clear">' + (HV.clear === 1 ? "Press again to clear everything" : "Clear history") + "</button>" : "") + "</div>"
             + (HIST.state === "error" ? '<div class="ab-sub" style="color:#c62828">' + esc(HIST.why) + "</div>" : "")

@@ -806,7 +806,7 @@
     function renderAiUse() {
         const el = $("oiKeyBtn"); if (!el) return;
         aiSwitchFill($("oiAiSwitch"), "inbox", "oi-btn");
-        if (aiMode("inbox") === "test") { el.style.color = "#e65100"; el.textContent = "AI: your test key"; el.title = "Reading uses your own test key from this browser. The relay, its monthly limit and its count are not used."; return; }
+        if (aiMode("inbox") === "test") { el.style.color = "#e65100"; const mo = new Date().toISOString().slice(0, 7), spent = histAll().filter(r => r.testKey && String(r.ts).slice(0, 7) === mo).reduce((a, r) => a + (r.usd || 0), 0); el.textContent = "AI: your test key · US$" + spent.toFixed(2) + " this month"; el.title = "The figure is added up from the History below (reads marked TEST KEY). Reading uses your own test key from this browser. The relay, its monthly limit and its count are not used."; return; }
         const u = S.aiUse;
         if (demo()) { el.textContent = "AI (demo: not used)"; el.title = ""; return; }
         if (!u) { el.textContent = "AI reading…"; el.title = "Checking the AI relay"; return; }
@@ -1912,7 +1912,7 @@
                 date: () => "<td>" + esc(r.date ? yy(dmy(r.date)) : "") + "</td>",
                 confirm: () => '<td class="oi-dc">' + docButtons(r, true, "confirm") + "</td>", pick: () => '<td class="oi-dc">' + docButtons(r, true, "pick") + "</td>", work: () => '<td class="oi-dc">' + docButtons(r, true, "work") + "</td>",
                 docs: () => "<td" + tip(stt === "created" ? DOC_LIST.map(d => d[2] + ": " + ((docState(r, d[0]) || {}).state || "not sent")).join(" · ") : "") + ">" + (stt === "created" ? docsSent(r) + " of 3" : "") + "</td>",
-                usd: () => '<td class="num">' + money(r.usd) + "</td>",
+                usd: () => '<td class="num">' + money(r.usd) + (r.testKey ? ' <span style="background:#e65100;color:#fff;border-radius:8px;padding:1px 6px;font-size:10px;font-weight:700;" title="Read with your own test key, not the relay">TEST KEY</span>' : "") + "</td>",
                 reads: () => '<td class="num">' + (r.reads || 1) + "</td>",
             };
             return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '" title="' + (open ? "Click to close the details" : "Click to open the details") + '">' + cols.map(c => cell[c.k]()).join("") + "</tr>"
@@ -1932,7 +1932,7 @@
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
     function renderHist() {
         const el = $("oiHist"); if (!el) return;
-        const all = histAll(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
+        const all = histAll(), usd = all.reduce((a, r) => a + (r.usd || 0), 0), usdT = all.filter(r => r.testKey).reduce((a, r) => a + (r.usd || 0), 0), made = all.filter(r => histState(r) === "created").length;
         if (!$("oiHistBody")) {
             el.innerHTML = '<div class="panel"><div class="panel-header" style="flex-wrap:wrap;gap:10px;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><h2 style="margin:0 6px 0 0;">History</h2>'
                 + '<select class="oi-in" id="oiHistFSt" data-hf="st" title="Filter by status"></select><select class="oi-in" id="oiHistFBy" data-hf="by" title="Filter by who read the email"></select>'
@@ -1948,7 +1948,7 @@
         }
         histFilterSync();
         const hh = $("oiHistHead"), hx = histHeadHtml(); if (hh && hh.dataset.h !== hx) { hh.dataset.h = hx; hh.innerHTML = hx; $("oiHistCols").innerHTML = histColsHtml(); }
-        $("oiHistSum").textContent = (histFiltered() ? "Showing " + histRows().length + " of " + all.length + " · " : "") + all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
+        $("oiHistSum").textContent = (histFiltered() ? "Showing " + histRows().length + " of " + all.length + " · " : "") + all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total" + (usdT ? " (relay US$" + (usd - usdT).toFixed(2) + ", your test key US$" + usdT.toFixed(2) + ")" : "");
         const cn = $("oiHistCloud"), ch = cloudNoteHtml(); if (cn && cn.dataset.h !== ch) { cn.dataset.h = ch; cn.innerHTML = ch; }
         renderHistBody();
     }
@@ -1956,7 +1956,7 @@
     function histExport() {
         const rows = [];
         histRows().forEach(r => ((r.lines || []).length ? r.lines : [{}]).forEach(l => rows.push({ "Read": when(r.ts), "Status": HIST_CHIP[histState(r)][0], "User": r.by || "", "Order created": r.created ? when(r.created) : "", "Sales order": r.so || "", "External Doc. No.": r.ext || "", "PO number read": r.po || "", "Customer No.": r.custNo || "", "Customer": r.cust || "", "Location": r.loc || "", "Requested delivery": r.date ? dmy(r.date) : "",
-            "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Confirmation emailed": docWord(r, "confirm"), "Pick instructions emailed": docWord(r, "pick"), "Work order emailed": docWord(r, "work"), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "" })));
+            "Deliver to": r.ship || "", "Assigned User ID": r.assigned || "", "Work Description": r.work || "", "Item": l.item || "", "Description": l.name || "", "Qty": l.q == null ? "" : l.q, "Unit": l.unit || "", "Customer wrote": l.wrote || "", "Email": r.subject || "", "From": r.from || "", "Attachments": (r.files || []).join(", "), "Confirmation emailed": docWord(r, "confirm"), "Pick instructions emailed": docWord(r, "pick"), "Work order emailed": docWord(r, "work"), "Times read": r.reads || 1, "AI cost (US$, whole email)": r.usd ? Number(r.usd.toFixed(4)) : "", "AI key": r.testKey ? "Test key" : "Relay" })));
         if (!rows.length) { toast("There is nothing in the history to export."); return; }
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "Order Inbox history", "Order Inbox history " + today()); else toast("The Excel export is not available on this page.");
     }
