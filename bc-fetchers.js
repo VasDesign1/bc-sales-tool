@@ -16,7 +16,7 @@
 // BUSINESS CENTRAL / WIISE CONNECTION LAYER
 // ============================================================
 const BC_CONFIG = {
-    clientId:    "0f3136a8-79cd-4335-9790-7ae3fe5800be",
+    clientId:    "d3cafbe8-5c68-49c1-aa8d-79ccb834868e",   // "BC Sales Snapshot Bot", the same registration the robots use (moved off "VicAir Forecast Tool" 2026-12-08)
     tenantId:    "68c88731-a731-4307-bb12-28557affd0ca",
     environment: "Production",
     companyName: "VICAIR Pty Ltd",
@@ -31,13 +31,14 @@ const BC_SCOPES   = ["https://api.businesscentral.dynamics.com/.default"];
 // folder of the tool folder). Written by the
 // snapshot robot (scripts/sp-upload.js, delegated refresh token) and read
 // by the browser through Microsoft Graph with the signed-in user's token —
-// Files.Read.All on the "VicAir Forecast Tool" app registration. Knowing
+// Files.ReadWrite.All on the "BC Sales Snapshot Bot" app registration. Knowing
 // the path grants nothing: Graph enforces the folder's SharePoint ACL.
 const SP_CONFIG = {
     host:   "vicairptyltd.sharepoint.com",
     folder: "Vic Air Shared Docs Folder/03.0 Corporate/3.05 IT and Communications/bc-tools/sales-tool",
 };
-const GRAPH_SCOPES = ["https://graph.microsoft.com/Files.Read.All"];
+// Files.ReadWrite.All is the permission that registration holds (admin-consented); the pages only read.
+const GRAPH_SCOPES = ["https://graph.microsoft.com/Files.ReadWrite.All"];
 
 let bcCompanyId = null, bcCompanyInternalName = null, bcODataMetadata = null;
 
