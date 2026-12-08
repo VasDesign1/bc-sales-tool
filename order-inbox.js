@@ -1335,6 +1335,14 @@
 #oiRoot #oiHist table.oi-hist th, #oiRoot #oiHist table.oi-hist td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 7px; padding-right: 7px; }
 #oiRoot #oiHist table.oi-hist .oi-histd td { white-space: normal; overflow: visible; }
 #oiRoot #oiHist table.oi-hist td.oi-docs { white-space: normal; } #oiRoot #oiHist table.oi-hist .oi-doc { padding: 1px 6px; margin: 1px 3px 1px 0; font-size: 11px; }
+#oiRoot #oiHist th.oi-grp { text-align: center; color: #fff; font-weight: 700; font-size: 11px; letter-spacing: .8px; padding: 5px 8px; cursor: pointer; user-select: none; border-bottom: none; text-shadow: 0 1px 1px rgba(0,0,0,.2); }
+#oiRoot #oiHist th.oi-grp:hover { filter: brightness(1.12); }
+#oiRoot #oiHist th.oi-grp[data-g="email"] { background: #546e7a; } #oiRoot #oiHist th.oi-grp[data-g="order"] { background: #5f7350; }
+#oiRoot #oiHist th.oi-grp[data-g="docs"] { background: #8d6e63; } #oiRoot #oiHist th.oi-grp[data-g="ai"] { background: #7b6f9c; }
+#oiRoot #oiHist th.oi-grp + th.oi-grp { border-left: 2px solid rgba(255,255,255,.75); }
+#oiRoot #oiHist tr.oi-sub th[data-g="email"] { background: rgba(84,110,122,.10); } #oiRoot #oiHist tr.oi-sub th[data-g="order"] { background: rgba(95,115,80,.12); }
+#oiRoot #oiHist tr.oi-sub th[data-g="docs"] { background: rgba(141,110,99,.12); } #oiRoot #oiHist tr.oi-sub th[data-g="ai"] { background: rgba(123,111,156,.12); }
+#oiRoot #oiHist table.oi-hist td.oi-dc { text-align: center; } #oiRoot #oiHist table.oi-hist td.oi-dc .oi-doc { margin: 0; }
 #oiRoot #oiHist .oi-caret { color: #78909c; font-size: 11px; text-align: center; padding-left: 4px; padding-right: 0; }
 #oiRoot #oiHist .table-scroll { overflow-x: hidden; }
 #oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
@@ -1605,15 +1613,16 @@
         return { state: "sent", to: MAIL_TRIAL_ONLY, attachment: confirmFile(so), detail: "Sent from " + me + " by the page (no robot). PDF " + Math.round(pdf.size / 1024) + " KB." + (pdf.custEmail ? " Customer address on the order: " + pdf.custEmail + " (not used)." : "") };
     }
     const DOC_SHORT = { confirm: "Conf", pick: "Pick", work: "Work" };
-    function docButtons(r, short) {
+    const DOC_WORD = { "": "+ Send", sent: "✓ Sent", failed: "✕ Retry", practice: "○ Test" };
+    function docButtons(r, short, only) {
         if (histState(r) !== "created" || !r.so) return "";
-        return DOC_LIST.map(d => {
+        return DOC_LIST.filter(d => !only || d[0] === only).map(d => {
             const x = docState(r, d[0]), st = x ? x.state : "", busy = ROBOT.busy === r.so + "|" + d[0];
             const cls = busy ? "oi-d-busy" : st === "sent" ? "oi-d-sent" : st === "failed" ? "oi-d-fail" : st === "practice" ? "oi-d-prac" : "";
             const tip = (short ? d[2] + ". " : "") + (busy ? "Working on it…" : st === "sent" ? "Sent " + when(x.at) + " to " + (x.to || "") + (x.by ? " by " + x.by : "") + ". Click to send again."
                 : st === "practice" ? "Practice run " + when(x.at) + ": filled in for " + (x.to || "") + " and discarded, nothing sent. Click to run again." : st === "failed" ? "Failed " + when(x.at) + ": " + (x.detail || "") + " Click to try again." : "Not sent yet. Click to email the " + d[2] + ".");
             const mark = busy ? "…" : st === "sent" ? "✓" : st === "failed" ? "✕" : st === "practice" ? "○" : "+";
-            return (r.other ? '<span class="oi-doc ' + cls + '" title="' + escA(tip) + '">' : '<button class="oi-doc ' + cls + '" data-act="doc" data-so="' + escA(r.so) + '" data-doc="' + d[0] + '" title="' + escA(tip) + '"' + (busy ? " disabled" : "") + ">") + mark + " " + (short ? DOC_SHORT[d[0]] : d[1]) + (r.other ? "</span>" : "</button>");
+            return (r.other ? '<span class="oi-doc ' + cls + '" title="' + escA(tip) + '">' : '<button class="oi-doc ' + cls + '" data-act="doc" data-so="' + escA(r.so) + '" data-doc="' + d[0] + '" title="' + escA(tip) + '"' + (busy ? " disabled" : "") + ">") + (only ? (busy ? "…" : DOC_WORD[st] || DOC_WORD[""]) : mark + " " + (short ? DOC_SHORT[d[0]] : d[1])) + (r.other ? "</span>" : "</button>");
         }).join("");
     }
     function askSendDoc(so, doc) {
@@ -1740,10 +1749,25 @@
         return day >= melDay(Date.now() - (+per - 1) * 86400000);
     }
     const docsSent = r => DOC_LIST.filter(d => { const x = docState(r, d[0]); return x && x.state === "sent"; }).length;
-    const HIST_COLS = [["ts", "Read"], ["status", "Status"], ["by", "User"], ["so", "Sales order"], ["ext", "Ext. Doc. No."], ["cust", "Customer"], ["subject", "Email"], ["lines", "Lines", 1], ["date", "Delivery"], ["docs", "Documents"], ["usd", "AI cost", 1]];
+    // Column groups like the forecast tool's table (Faik, 2026-12-08): a coloured bar per group, click it to
+    // fold the group down to its main columns so the rest get the room. The choice is kept per device.
+    // Column: [key, label, width weight, right-aligned]. keep = the columns left when the group is folded.
+    const HIST_GROUPS = [
+        { id: "email", label: "Email", cols: [["ts", "Read", 8], ["status", "Status", 8.5], ["by", "User", 5], ["subject", "Email", 19]], keep: ["ts", "status"] },
+        { id: "order", label: "Order", cols: [["so", "Sales order", 8.5], ["ext", "Ext. Doc. No.", 8], ["cust", "Customer", 14], ["lines", "Lines", 4, 1], ["date", "Delivery", 6]], keep: ["so", "cust"] },
+        { id: "docs", label: "Documents", cols: [["confirm", "Conf", 5], ["pick", "Pick", 5], ["work", "Work", 5]], keep: ["docs"], extra: [["docs", "Sent", 6]] },
+        { id: "ai", label: "AI", cols: [["usd", "Cost", 5, 1], ["reads", "Reads", 4, 1]], keep: ["usd"] },
+    ];
+    const HIST_GSTORE = "bcstOrderInboxHistGroups";
+    let histGroupsOpen = { email: true, order: true, docs: true, ai: true };
+    try { Object.assign(histGroupsOpen, JSON.parse(localStorage.getItem(HIST_GSTORE) || "{}")); } catch (e) {}
+    const histGroupCols = g => histGroupsOpen[g.id] ? g.cols : g.keep.map(k => g.cols.concat(g.extra || []).find(c => c[0] === k));
+    const histCols = () => HIST_GROUPS.reduce((a, g) => a.concat(histGroupCols(g).map(c => ({ k: c[0], label: c[1], w: c[2], num: c[3] === 1, g: g.id }))), []);
+    const docRank = (r, k) => { const x = docState(r, k); return histState(r) !== "created" ? -1 : !x ? 0 : x.state === "sent" ? 3 : x.state === "practice" ? 2 : 1; };
     const HIST_VAL = {
         ts: r => String(r.ts || ""), status: r => HIST_CHIP[histState(r)][0], by: r => histUser(r).toLowerCase(), so: r => String(r.so || ""), ext: r => String(r.ext || "").toLowerCase(),
         cust: r => String(r.cust || "").toLowerCase(), subject: r => String(r.subject || "").toLowerCase(), lines: r => (r.lines || []).length, date: r => String(r.date || ""), docs: r => docsSent(r), usd: r => r.usd || 0,
+        confirm: r => docRank(r, "confirm"), pick: r => docRank(r, "pick"), work: r => docRank(r, "work"), reads: r => r.reads || 1,
     };
     function histRows() {
         const t = (S.histQ || "").trim().toLowerCase(), f = S.histF || {}, so = S.histSort || { k: "ts", d: -1 };
@@ -1758,12 +1782,13 @@
             return c ? c * so.d : (String(b[0].ts).localeCompare(String(a[0].ts)) || a[1] - b[1]);
         }).map(x => x[0]);
     }
-    const histAllOpen = () => { const o = S.histOpens || {}, rows = histRows(); return rows.length > 0 && rows.every(r => o[r.hid || r.ts]); };
     const histFiltered = () => { const f = S.histF || {}; return !!(f.st || f.by || f.cust || f.per || (S.histQ || "").trim()); };
     function histHeadHtml() {
         const so = S.histSort || { k: "ts", d: -1 };
-        return '<th class="oi-caret"></th>' + HIST_COLS.map(c => '<th data-act="hsort" data-k="' + c[0] + '"' + (c[2] ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;white-space:nowrap;">' + c[1] + (so.k === c[0] ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("");
+        return '<tr><th class="oi-caret"></th>' + HIST_GROUPS.map(g => { const open = histGroupsOpen[g.id], n = histGroupCols(g).length; return '<th class="oi-grp" data-act="hgrp" data-g="' + g.id + '" colspan="' + n + '" title="' + (open ? "Click to fold this group down to its main columns" : "Click to show all the columns of this group") + '">' + (open ? "▾ " : "▸ ") + g.label + "</th>"; }).join("") + "</tr>"
+            + '<tr class="oi-sub"><th class="oi-caret"></th>' + histCols().map(c => '<th data-act="hsort" data-k="' + c.k + '" data-g="' + c.g + '"' + (c.num ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;">' + c.label + (so.k === c.k ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("") + "</tr>";
     }
+    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0) + 2; return '<col style="width:' + (200 / tot).toFixed(2) + '%">' + cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
     // The User and Customer lists hold whoever and whatever is in the history right now.
     function histFilterSync() {
         const f = S.histF || (S.histF = {}), all = histAll();
@@ -1777,18 +1802,30 @@
         fill("oiHistFCust", [["", "All customers"]].concat(custList.map(c => [c, custs[c]])), f.cust);
         fill("oiHistFPer", HIST_PERIODS, f.per);
         const x = $("oiHistFX"); if (x) x.style.display = histFiltered() ? "" : "none";
-        const ex = $("oiHistExp"); if (ex) ex.textContent = histAllOpen() ? "Collapse all" : "Expand all";
     }
     function renderHistBody() {
         const el = $("oiHistBody"); if (!el) return;
-        const rows = histRows();
+        const rows = histRows(), cols = histCols();
         el.innerHTML = rows.length ? rows.map(r => {
             const key = r.hid || r.ts, open = !!(S.histOpens || {})[key], stt = histState(r), chip = HIST_CHIP[stt], lines = r.lines || [];
             const tip = v => ' title="' + escA(v || "") + '"', yy = v => String(v).replace(/\/20(\d\d)\b,?/, "/$1");
-            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td class="oi-caret">' + (open ? "▼" : "▶") + "</td><td" + tip(when(r.ts)) + ">" + esc(yy(when(r.ts))) + '</td><td><span class="oi-chip ' + chip[1] + '" title="' + chip[0] + '">' + HIST_SHORT[stt] + "</span></td><td" + tip(r.by) + ">" + esc(histUser(r)) + "</td><td>"
-                + (r.so ? "<strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) : "–") + "</td><td" + tip(r.ext) + ">" + esc(r.ext || "") + "</td><td" + tip(r.cust) + ">" + esc(r.cust || "") + "</td><td" + tip(r.subject) + ">" + esc(r.subject || "")
-                + '</td><td class="num">' + lines.length + "</td><td>" + esc(r.date ? yy(dmy(r.date)) : "") + '</td><td class="oi-docs">' + docButtons(r, true) + '</td><td class="num"' + tip((r.reads || 1) > 1 ? "Read " + r.reads + " times" : "") + ">" + money(r.usd) + ((r.reads || 1) > 1 ? ' <span class="oi-note">×' + r.reads + "</span>" : "") + "</td></tr>"
-                + (open ? '<tr class="oi-histd"><td colspan="12"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
+            const cell = {
+                ts: () => "<td" + tip(when(r.ts)) + ">" + esc(yy(when(r.ts))) + "</td>",
+                status: () => '<td><span class="oi-chip ' + chip[1] + '" title="' + chip[0] + '">' + HIST_SHORT[stt] + "</span></td>",
+                by: () => "<td" + tip(r.by) + ">" + esc(histUser(r)) + "</td>",
+                subject: () => "<td" + tip(r.subject) + ">" + esc(r.subject || "") + "</td>",
+                so: () => "<td>" + (r.so ? "<strong>" + esc(r.so) + "</strong>" + (r.demo ? " (demo)" : wiiseDocLinkHtml("Sales Order", r.so)) : "–") + "</td>",
+                ext: () => "<td" + tip(r.ext) + ">" + esc(r.ext || "") + "</td>",
+                cust: () => "<td" + tip(r.cust) + ">" + esc(r.cust || "") + "</td>",
+                lines: () => '<td class="num">' + lines.length + "</td>",
+                date: () => "<td>" + esc(r.date ? yy(dmy(r.date)) : "") + "</td>",
+                confirm: () => '<td class="oi-dc">' + docButtons(r, true, "confirm") + "</td>", pick: () => '<td class="oi-dc">' + docButtons(r, true, "pick") + "</td>", work: () => '<td class="oi-dc">' + docButtons(r, true, "work") + "</td>",
+                docs: () => "<td" + tip(stt === "created" ? DOC_LIST.map(d => d[2] + ": " + ((docState(r, d[0]) || {}).state || "not sent")).join(" · ") : "") + ">" + (stt === "created" ? docsSent(r) + " of 3" : "") + "</td>",
+                usd: () => '<td class="num">' + money(r.usd) + "</td>",
+                reads: () => '<td class="num">' + (r.reads || 1) + "</td>",
+            };
+            return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '"><td class="oi-caret">' + (open ? "▼" : "▶") + "</td>" + cols.map(c => cell[c.k]()).join("") + "</tr>"
+                + (open ? '<tr class="oi-histd"><td colspan="' + (cols.length + 1) + '"><div><strong>Email:</strong> ' + esc(r.subject || "") + (r.from ? " · from " + esc(r.from) : "")
                     + "<br><strong>Read:</strong> " + esc(when(r.ts)) + ((r.reads || 1) > 1 ? " · read " + r.reads + " times" : "") + " · <strong>AI cost:</strong> " + money(r.usd)
                     + (stt === "created" ? " · <strong>Order created:</strong> " + esc(when(r.created || r.ts)) : stt === "failed" ? ' · <strong style="color:#b71c1c;">The read failed:</strong> ' + esc(r.error || "") : " · <strong>No order was created from this read.</strong>")
                     + (r.custNo ? "<br><strong>Customer:</strong> " + esc(r.custNo + " · " + (r.cust || "")) : "") + (r.ext ? " · <strong>External Doc. No.:</strong> " + esc(r.ext) : "") + " · <strong>PO number read:</strong> " + esc(r.po || "none") + (r.loc ? " · <strong>Location:</strong> " + esc(r.loc) : "")
@@ -1798,7 +1835,7 @@
                     + (r.failed && r.failed.length ? '<div style="color:#b71c1c;margin-top:6px;"><strong>Lines not added:</strong> ' + r.failed.map(esc).join("; ") + "</div>" : "")
                     + (r.files && r.files.length ? '<div style="margin-top:6px;"><strong>Attached to the order:</strong> ' + r.files.map(esc).join(", ") + "</div>" : "")
                     + (stt === "created" ? '<div style="margin-top:6px;"><strong>Emailed documents:</strong> ' + DOC_LIST.map(d => { const x = docState(r, d[0]); return d[2] + ": " + (!x ? "not sent" : x.state === "sent" ? "sent " + esc(when(x.at)) + " to " + esc(x.to || "") + (x.by ? " by " + esc(x.by) : "") : x.state === "practice" ? "practice run " + esc(when(x.at)) + " (nothing sent)" : "FAILED " + esc(when(x.at)) + " (" + esc(x.detail || "") + ")"); }).join(" · ") + "</div>" : "") + "</td></tr>" : "");
-        }).join("") : '<tr><td colspan="12" class="oi-sub" style="padding:14px;">' + (histFiltered() ? "Nothing in the history matches the search and filters." : "Nothing read yet.") + "</td></tr>";
+        }).join("") : '<tr><td colspan="' + (histCols().length + 1) + '" class="oi-sub" style="padding:14px;">' + (histFiltered() ? "Nothing in the history matches the search and filters." : "Nothing read yet.") + "</td></tr>";
     }
     // Clearing the history is the owner's alone, even once other people have the tab.
     const histOwner = () => demo() || (signedIn() && currentSignInName() === RESTRICTED_NAV_OWNER);
@@ -1808,18 +1845,18 @@
         if (!$("oiHistBody")) {
             el.innerHTML = '<div class="panel"><div class="panel-header" style="flex-wrap:wrap;gap:10px;"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><h2 style="margin:0 6px 0 0;">History</h2>'
                 + '<select class="oi-in" id="oiHistFSt" data-hf="st" title="Filter by status"></select><select class="oi-in" id="oiHistFBy" data-hf="by" title="Filter by who read the email"></select>'
-                + '<select class="oi-in" id="oiHistFCust" data-hf="cust" title="Filter by customer" style="max-width:210px;"></select><select class="oi-in" id="oiHistFPer" data-hf="per" title="Filter by the date the email was read"></select>'
-                + '<button class="oi-btn" id="oiHistFX" data-act="hfclear" style="display:none;">Clear filters</button><button class="oi-btn" id="oiHistExp" data-act="hexp" title="Open or close the details of every row shown"></button></div>'
+                + '<select class="oi-in" id="oiHistFCust" data-hf="cust" title="Filter by customer" style="max-width:190px;"></select><select class="oi-in" id="oiHistFPer" data-hf="per" title="Filter by the date the email was read"></select>'
+                + '<button class="oi-btn" id="oiHistFX" data-act="hfclear" style="display:none;">Clear filters</button></div>'
                 + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><span class="oi-sub" id="oiHistSum" style="margin:0;"></span>'
-                + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:230px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
+                + '<input class="oi-in" id="oiHistQ" placeholder="Search order, customer, item…" style="width:200px;"><button class="oi-btn" data-act="histx">Export to Excel</button>'
                 + (histOwner() ? '<button class="oi-btn" data-act="histclear" style="color:#b71c1c;">Clear history</button>' : "") + "</div></div>"
-                + '<div class="table-scroll"><table class="ds-table oi-list oi-hist"><colgroup><col style="width:2%"><col style="width:8%"><col style="width:8.5%"><col style="width:5%"><col style="width:8.5%"><col style="width:8%"><col style="width:15%"><col><col style="width:4%"><col style="width:6%"><col style="width:12.5%"><col style="width:6%"></colgroup><thead><tr id="oiHistHead"></tr></thead><tbody id="oiHistBody"></tbody></table></div>'
-                + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a row to open its details (several can be open at once); long names are shown in full there and when you hover; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
+                + '<div class="table-scroll"><table class="ds-table oi-list oi-hist"><colgroup id="oiHistCols"></colgroup><thead id="oiHistHead"></thead><tbody id="oiHistBody"></tbody></table></div>'
+                + '<div class="oi-note" style="padding:8px 4px 0;">Every email the AI reads is listed, with or without an order. Click a coloured bar to fold that group of columns away or bring it back. Click a row to open its details; long names are shown in full there and when you hover; the original email and attachments are on the order in Wiise.</div><div class="oi-note" id="oiHistCloud" style="padding:4px 4px 0;"></div></div>';
             $("oiHistQ").addEventListener("input", e => { S.histQ = e.target.value; renderHist(); });
             el.addEventListener("change", e => { const k = e.target && e.target.dataset && e.target.dataset.hf; if (!k) return; (S.histF || (S.histF = {}))[k] = e.target.value; renderHist(); });
         }
         histFilterSync();
-        const hh = $("oiHistHead"), hx = histHeadHtml(); if (hh && hh.dataset.h !== hx) { hh.dataset.h = hx; hh.innerHTML = hx; }
+        const hh = $("oiHistHead"), hx = histHeadHtml(); if (hh && hh.dataset.h !== hx) { hh.dataset.h = hx; hh.innerHTML = hx; $("oiHistCols").innerHTML = histColsHtml(); }
         $("oiHistSum").textContent = (histFiltered() ? "Showing " + histRows().length + " of " + all.length + " · " : "") + all.length + (all.length === 1 ? " email read" : " emails read") + " · " + made + (made === 1 ? " order created" : " orders created") + " · AI reading about US$" + usd.toFixed(2) + " in total";
         const cn = $("oiHistCloud"), ch = cloudNoteHtml(); if (cn && cn.dataset.h !== ch) { cn.dataset.h = ch; cn.innerHTML = ch; }
         renderHistBody();
@@ -2121,7 +2158,7 @@
         else if (act === "hsort") { const k = b.dataset.k, so = S.histSort || { k: "ts", d: -1 }; S.histSort = so.k === k ? { k: k, d: -so.d } : { k: k, d: /^(ts|lines|docs|usd|date)$/.test(k) ? -1 : 1 }; renderHist(); }
         else if (act === "hfclear") { S.histF = {}; S.histQ = ""; const q = $("oiHistQ"); if (q) q.value = ""; renderHist(); }
         else if (act === "hist") { if (e.target.closest("a")) return; if (e.target.closest("button")) return; const o = S.histOpens || (S.histOpens = {}); if (o[b.dataset.ts]) delete o[b.dataset.ts]; else o[b.dataset.ts] = true; renderHist(); }
-        else if (act === "hexp") { if (histAllOpen()) S.histOpens = {}; else { const o = S.histOpens = {}; histRows().forEach(r => { o[r.hid || r.ts] = true; }); } renderHist(); }
+        else if (act === "hgrp") { histGroupsOpen[b.dataset.g] = !histGroupsOpen[b.dataset.g]; try { localStorage.setItem(HIST_GSTORE, JSON.stringify(histGroupsOpen)); } catch (x) {} const so = S.histSort; if (so && !histCols().some(c => c.k === so.k)) S.histSort = { k: "ts", d: -1 }; renderHist(); }
         else if (act === "sel") { e.stopPropagation(); const x = S.drafts.find(v => v.id === +b.dataset.id); if (x) x.sel = !!b.checked; renderList(); }
         else if (act === "selall") { const can = S.drafts.filter(v => v.status === "ready" && v.form), on = !can.every(v => v.sel); can.forEach(v => { v.sel = on; }); renderList(); }
         else if (act === "createmany") confirmCreateMany();
