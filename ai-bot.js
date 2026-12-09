@@ -694,6 +694,7 @@
             "2. show_quote, then ask the customer to confirm.",
             "3. Only when they clearly say yes, call place_order. The screen asks them once more, and a customer without an account pays a staff member at that point.",
             "4. When the order is placed, tell them the order number, then call send_documents and tell them truthfully what was sent.",
+            "5. Always finish the order by asking whether there is anything else you can help with. If they want more items after an order is placed, that is a new order: a staff member presses Change customer / Start again to begin it.",
             "After the order is placed it cannot be changed from the chat; a staff member does that.",
             "",
             "HOW TO TALK",
@@ -827,7 +828,7 @@
             if (prev.name === "show_quote") return talk("(demo) That is the quote: " + money(out.total_inc_gst) + " including GST. Say “yes” to order (I need your name and email first: say “details”).");
             if (prev.name === "set_details") return talk("(demo) Thanks, noted.");
             if (prev.name === "place_order") return out.placed ? use("send_documents", {}) : talk("(demo) " + out.reason);
-            if (prev.name === "send_documents") return talk("(demo) Order " + S.order.number + " is placed and the paperwork step has run.");
+            if (prev.name === "send_documents") return talk("(demo) Order " + S.order.number + " is placed and the paperwork step has run. Is there anything else I can help you with?");
             return talk("(demo) Done.");
         }
         const t = String(last.content);
