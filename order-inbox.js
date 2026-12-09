@@ -1435,7 +1435,8 @@
 #oiRoot #oiHist tr.oi-sub th[data-g="docs"] { background: rgba(141,110,99,.12); } #oiRoot #oiHist tr.oi-sub th[data-g="ai"] { background: rgba(123,111,156,.12); }
 #oiRoot #oiHist table.oi-hist td.oi-dc { text-align: center; } #oiRoot #oiHist table.oi-hist td.oi-dc .oi-doc { margin: 0; }
 #oiRoot #oiHist .oi-caret { color: #78909c; font-size: 11px; text-align: center; padding-left: 4px; padding-right: 0; }
-#oiRoot #oiHist .table-scroll { overflow-x: hidden; }
+#oiRoot #oiHist .table-scroll { overflow-x: hidden; max-height: min(70vh, calc(100vh - 170px)); }
+#oiRoot #oiHist .table-scroll::-webkit-scrollbar { height: 15px; width: 12px; } #oiRoot #oiHist .table-scroll::-webkit-scrollbar-track { background: rgba(128,128,128,.16); } #oiRoot #oiHist .table-scroll::-webkit-scrollbar-thumb { background: rgba(110,120,140,.65); border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; } #oiRoot #oiHist .table-scroll::-webkit-scrollbar-thumb:hover { background-color: rgba(90,100,120,.9); }
 #oiRoot #oiHist { margin-top: 14px; } #oiRoot .oi-histd td { background: rgba(120,144,156,.10); font-size: 12.5px; line-height: 1.6; cursor: default; }
 #oiRoot .oi-x { border: 0; background: none; cursor: pointer; font-size: 16px; color: #c62828; padding: 2px 6px; }
 #oiDlg { position: fixed; inset: 0; z-index: 12500; background: rgba(10,12,30,.55); display: none; align-items: center; justify-content: center; }
@@ -1878,7 +1879,7 @@
         return "<tr>" + HIST_GROUPS.map(g => { const open = histGroupsOpen[g.id], n = histGroupCols(g).length; return '<th class="oi-grp" data-act="hgrp" data-g="' + g.id + '" colspan="' + n + '" title="' + (open ? "Click to fold this group down to its main columns" : "Click to show all the columns of this group") + '">' + (open ? "▾ " : "▸ ") + g.label + "</th>"; }).join("") + "</tr>"
             + '<tr class="oi-sub">' + histCols().map(c => '<th data-act="hsort" data-k="' + c.k + '" data-g="' + c.g + '"' + (c.num ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;">' + c.label + (so.k === c.k ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("") + "</tr>";
     }
-    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0); const tb = $("oiHistCols") && $("oiHistCols").parentNode; if (tb) tb.style.minWidth = Object.keys(histGroupsOpen).some(k => histGroupsOpen[k]) ? Math.round(tot * 15) + "px" : ""; return cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
+    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0); const tb = $("oiHistCols") && $("oiHistCols").parentNode; if (tb) { const wide = Object.keys(histGroupsOpen).some(k => histGroupsOpen[k]); tb.style.minWidth = wide ? Math.round(tot * 16) + "px" : ""; tb.parentNode.style.overflowX = wide ? "scroll" : ""; } return cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
     // The User and Customer lists hold whoever and whatever is in the history right now.
     function histFilterSync() {
         const f = S.histF || (S.histF = {}), all = histAll();
