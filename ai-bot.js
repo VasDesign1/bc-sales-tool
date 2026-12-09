@@ -173,8 +173,11 @@
         S.quote = { id: made.id, number: made.number, lines: [], ex: 0, gst: 0, inc: 0 };
         // Branch first (the lines take it from the header), then who it belongs to. Neither is a reason to lose the quote.
         const sd = k.odBase() + "/salesDocuments(" + made.id + ")";
-        r = await fetch(sd, { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ locationCode: BRANCH }) });
-        if (!r.ok) staffNote("Location Code " + BRANCH + " could not be set on " + made.number + " (" + k.errText(r.status, await r.text()) + "). Set it in Wiise.");
+        // The branch the customer chose is the order's Location Code; this screen's branch until they have said.
+        const loc = S.details.branch || BRANCH;
+        r = await fetch(sd, { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ locationCode: loc }) });
+        if (r.ok) S.quote.loc = loc;
+        else staffNote("Location Code " + loc + " could not be set on " + made.number + " (" + k.errText(r.status, await r.text()) + "). Set it in Wiise.");
         try {
             const who = await k.wiiseUser();
             if (who.id) { r = await fetch(sd, { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ assignedUserId: who.id }) }); if (!r.ok) await r.text(); }
@@ -212,6 +215,18 @@
         const qt = S.quote; if (!qt || demo()) return true;
         const k = K(), r = await fetch((await k.apiBase()) + "/salesQuotes(" + qt.id + ")", { method: "DELETE", headers: await k.hdr({ "If-Match": "*" }) });
         return r.ok;
+    }
+
+    // The customer named a branch after the quote was started: move the quote's Location Code to it. Never a reason to stop the chat.
+    async function quoteBranch(code) {
+        const qt = S.quote;
+        if (!qt || S.order || demo() || !code || qt.loc === code) return;
+        let why = "";
+        try {
+            const k = K(), r = await fetch(k.odBase() + "/salesDocuments(" + qt.id + ")", { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ locationCode: code }) });
+            if (r.ok) qt.loc = code; else why = k.errText(r.status, await r.text());
+        } catch (e) { why = String((e && e.message) || e); }
+        staffNote(why ? "Location Code " + code + " could not be set on " + qt.number + " (" + why.slice(0, 160) + "). Set it in Wiise." : "Location Code on " + qt.number + " changed to " + code + "." + (qt.lines.length ? " Lines added before the change may still carry the old location: check them in Wiise." : ""));
     }
 
     // Wiise's own "Make Order": the quote becomes a sales order, lines, prices and all.
@@ -636,20 +651,24 @@
         },
         set_details: {
             description: "Record what the customer tells you about themselves and the job. Call it whenever they give any of these; pass an empty string for anything not given. Needed before an order can be placed: fulfilment, delivery_date, reference, contact_name, email, and delivery_address when it is a delivery. reference becomes the order's External Document No. in Wiise.",
-            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, branch: { type: "string", description: "Branch code (for example 10) the customer chose: the branch they collect from, or the branch that supplies their delivery. Always ask the customer; never assume it is this branch. Empty until they have said." }, delivery_address: { type: "string", description: "Street address of the delivery (number and street; for a saved address, the whole saved address)." }, delivery_suburb: STR, delivery_state: STR, delivery_postcode: STR, site_contact: { type: "string", description: "Who to ask for at the delivery, if not the contact." }, site_phone: STR, company_name: STR, ship_to_code: { type: "string", description: "The ship_to_code of the saved address the customer chose from delivery_addresses, else empty (also empty for a typed address)." }, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
+            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, delivery_address_2: { type: "string", description: "Unit, level or site name of the delivery address, if any." }, branch: { type: "string", description: "Branch code (for example 10), or the branch's name or town as the customer said it (it is matched to the code), that the customer chose: the branch they collect from, or the branch that supplies their delivery. Always ask the customer; never assume it is this branch. Empty until they have said." }, delivery_address: { type: "string", description: "Street address of the delivery (number and street; for a saved address, the whole saved address)." }, delivery_suburb: STR, delivery_state: STR, delivery_postcode: STR, site_contact: { type: "string", description: "Who to ask for at the delivery, if not the contact." }, site_phone: STR, company_name: STR, ship_to_code: { type: "string", description: "The ship_to_code of the saved address the customer chose from delivery_addresses, else empty (also empty for a typed address)." }, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
             say: () => "Noting the details…",
             run: async i => {
                 if (i.delivery_date && String(i.delivery_date).trim()) { const dd = String(i.delivery_date).trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || isNaN(new Date(dd))) throw new Error("delivery_date must be a real date written YYYY-MM-DD."); if (dd < K().today()) throw new Error("That date (" + dd + ") is in the past. Today is " + K().today() + ". Ask the customer again."); }
                 if (String(i.delivery_address || "").trim()) ["delivery_address_2", "delivery_suburb", "delivery_state", "delivery_postcode"].forEach(k => { delete S.details[k]; });      // a new address replaces every part of the old one
-                ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "branch", "delivery_address", "delivery_suburb", "delivery_state", "delivery_postcode", "site_contact", "site_phone", "company_name", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
+                ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "branch", "delivery_address", "delivery_address_2", "delivery_suburb", "delivery_state", "delivery_postcode", "site_contact", "site_phone", "company_name", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
                 if (S.details.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(S.details.email)) { const bad = S.details.email; delete S.details.email; throw new Error("'" + bad + "' is not a complete email address. Ask the customer to spell it again."); }
                 if (S.details.reference) S.details.reference = S.details.reference.slice(0, 35);
                 if (S.details.branch) {
-                    const codes = Object.keys(LOCS || {}), got = S.details.branch, hit = codes.find(c => c.toLowerCase() === got.toLowerCase()) || codes.find(c => String(LOCS[c] || "").toLowerCase() === got.toLowerCase());
+                    const codes = Object.keys(LOCS || {}), got = S.details.branch, low = got.toLowerCase(), nm = c => String(LOCS[c] || "").toLowerCase();
+                    // A code, a branch name, or part of one ("Shepparton") when only one branch fits.
+                    let hit = codes.find(c => c.toLowerCase() === low) || codes.find(c => nm(c) === low);
+                    if (!hit && low.length >= 3) { const near = codes.filter(c => nm(c) && (nm(c).indexOf(low) >= 0 || low.indexOf(nm(c)) >= 0)); if (near.length === 1) hit = near[0]; }
                     if (codes.length && !hit) { delete S.details.branch; throw new Error("'" + got + "' is not a branch. The branches are: " + codes.sort().map(branchLabel).join("; ") + ". Ask the customer which one."); }
                     if (hit) S.details.branch = hit;
                 }
                 if (S.details.fulfilment === "pickup" && S.details.branch) S.details.pickup_branch = S.details.branch; else delete S.details.pickup_branch;
+                await quoteBranch(S.details.branch);
                 // A new delivery address replaces the saved-address choice; a code must be one Wiise gave us.
                 if (String(i.delivery_address || "").trim()) {
                     const code = String(i.ship_to_code || "").trim();
@@ -773,8 +792,8 @@
             "The customer is shown a form on the screen at the start of the chat and normally fills all of this in there in one go; what was on record when the chat started is listed above. When the record changes later without you (the customer fills in the form on the screen), the next customer message starts with a note in square brackets from the screen giving the full record as it stands; the latest note or set_details result is the record. Never ask again for anything on record; use it. If they change something in the chat, record it with set_details.",
             "",
             "ORDER DETAILS FIRST",
-            "If the customer types their details in the chat instead of using the form, that is fine: record everything they typed with set_details straight away (the form on the screen fills itself in from it and closes once nothing is missing), then ask only for what is still missing. If details are still missing (the customer skipped the form), take them before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
-            "a) Pick up or delivery, and ALWAYS which branch: for a pick up, the branch they collect from; for a delivery, the branch they want it supplied from. Ask it every time, even when the answer is probably this branch, and record the branch code in branch. " + (Object.keys(LOCS || {}).length ? "The branches are: " + Object.keys(LOCS).sort().map(branchLabel).join("; ") + ". " : "") + "Pick up: which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. A typed address is recorded in parts: street in delivery_address, then delivery_suburb, delivery_state, delivery_postcode. Then the day they want it, and who to contact on site if it is not them.",
+            "Everything the form asks for can be given in the chat instead, in any order and in the customer's own words. If the customer types their details in the chat instead of using the form, that is fine: record everything they typed with set_details straight away (the form on the screen fills itself in from it and closes once nothing is missing), then ask only for what is still missing. If details are still missing (the customer skipped the form), take them before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
+            "a) Pick up or delivery, and ALWAYS which branch: for a pick up, the branch they collect from; for a delivery, the branch they want it supplied from. Ask it every time, even when the answer is probably this branch, and record the branch code in branch. When the customer has already named a branch or its town ('I will pick up from Shepparton'), that is the answer: record that branch's code straight away and do not ask again. The branch becomes the order's Location Code in Wiise. " + (Object.keys(LOCS || {}).length ? "The branches are: " + Object.keys(LOCS).sort().map(branchLabel).join("; ") + ". " : "") + "Pick up: which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. A typed address is recorded in parts: street in delivery_address, then delivery_suburb, delivery_state, delivery_postcode. Then the day they want it, and who to contact on site if it is not them.",
             "b) Their reference, purchase order number or external document number (it goes on the order as the External Document No.). If they have none, ask for a job name and use it as the reference.",
             "c) Contact name, email address and phone number.",
             "d) Job or site name, when it is not already the reference.",
@@ -1155,6 +1174,7 @@
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) return bad("Enter a complete email address.");
         Object.keys(d).forEach(k => { if (d[k] === "" || d[k] == null) delete d[k]; });
         S.details = d; S.form = null; S.choices = null;
+        quoteBranch(d.branch);
         say({ t: "me", text: "My order details: " + (d.fulfilment === "pickup" ? "pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "delivery from branch " + (d.branch || "?") + " to " + fullAddr(d)) + " on " + d.delivery_date + " · reference " + d.reference + " · " + d.contact_name + ", " + d.email + (d.phone ? ", " + d.phone : "") });
         staffNote("The customer filled in the order details form.");
         say({ t: "bot", text: "Thanks" + (d.contact_name ? ", " + d.contact_name.split(" ")[0] : "") + ", that is everything I need for the order. What can I get for you today?" });
