@@ -779,7 +779,7 @@
             "2. show_quote, then ask the customer to confirm.",
             "3. Only when they clearly say yes, call place_order. The screen asks them once more, and a customer without an account pays a staff member at that point.",
             "4. When the order is placed, tell them the order number, then call send_documents and tell them truthfully what was sent.",
-            "5. Always finish the order by asking whether there is anything else you can help with. If they want more items after an order is placed, that is a new order: a staff member presses Change customer / Start again to begin it.",
+            "5. Always finish the order by asking whether there is anything else you can help with. If they want more items after an order is placed, that is a new order: the screen shows an 'All done, end this order' button once the order is placed; pressing it ends this chat and starts a new one.",
             "After the order is placed it cannot be changed from the chat; a staff member does that.",
             "",
             "QUICK ANSWERS",
@@ -883,6 +883,8 @@
         if (!text || S.busy || !S.cust) return;
         const mine = S;                                   // "Start again" swaps S; a late answer must not land in the new chat
         S.busy = true; S.choices = null;
+        // The customer chose to type instead of using the form: take the form away; the AI asks for whatever is missing.
+        if (S.form) { S.form = null; staffNote("The customer typed in the chat instead of using the order details form."); }
         say({ t: "me", text: text });
         // Details that changed on the screen since the AI was last told (the form) go in front of this message, and stay there.
         if (S.sys && detailsLine() !== S.told) {
@@ -1212,7 +1214,9 @@
         const keep = {}; ["abCostIn", "abSellIn", "abPw", "abStaffUser"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
         Array.from(log.querySelectorAll("#abForm input, #abForm select")).forEach(el => { if (el.id && el.id !== "abF_addr") keep[el.id] = el.value; });
         const had = document.activeElement && document.activeElement.id;
-        log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : S.form && !S.busy && !S.order ? formHtml() : S.choices && !S.busy && !S.order ? '<div class="ab-choices">' + S.choices.map(c => '<button class="ab-btn ab-pick" data-ab="choice">' + esc(c) + "</button>").join("") + "</div>" : "");
+        log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : S.form && !S.busy && !S.order ? formHtml() : S.choices && !S.busy && !S.order ? '<div class="ab-choices">' + S.choices.map(c => '<button class="ab-btn ab-pick" data-ab="choice">' + esc(c) + "</button>").join("") + "</div>" : "")
+            // Once the order is placed: one press ends the chat and goes back to the first step (choosing a customer).
+            + (S.order && !S.busy && !S.gate ? '<div class="ab-choices"><button class="ab-btn ab-main" data-ab="finish">All done, end this order</button></div>' : "");
         Object.keys(keep).forEach(id => { if ($(id) && keep[id] !== "") $(id).value = keep[id]; });
         if (had && /^abF_/.test(had) && $(had) && document.activeElement !== $(had)) $(had).focus();
         if (near || S.gate) log.scrollTop = log.scrollHeight;
@@ -1341,6 +1345,7 @@
         else if (a === "hist-retry") histInit(true);
         else if (a === "hist-clear") { if (HV.clear === 1) { HV.clear = 0; histClear(); return; } else { HV.clear = 1; setTimeout(() => { if (HV.clear === 1) { HV.clear = 0; drawHist(); } }, 5000); } drawHist(); }
         else if (a === "restart") { if (S.quote && !S.order && !demo()) { S.ending = true; draw(); } else restart(); }
+        else if (a === "finish") restart();
         else if (a === "end-cancel") { S.ending = false; draw(); }
         else if (a === "end-keep") restart();
         else if (a === "end-del") {
