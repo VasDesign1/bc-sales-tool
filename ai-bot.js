@@ -56,6 +56,18 @@
     const HIST_DIR = () => SP_CONFIG.folder + "/ai-bot-history";
     const HIST_MAX = 500;
 
+    // The staff-only prompts (take payment, price a special) stay shut until a staff member types the staff password.
+    // Only its fingerprint is kept here. This keeps customers at the counter out; it is not strong security,
+    // because the page's code is public and a short password can be guessed from its fingerprint.
+    const STAFF_PW_SHA256 = "7da9d1f99586d4af701390f51654968e65420743dd588b7b2d1ed3df2e9c3ef7";
+    async function staffPwOk(v) {
+        try { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(v || "").trim())); return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("") === STAFF_PW_SHA256; }
+        catch (e) { return false; }
+    }
+    // What must be known before an order can be placed.
+    const NEED = [["fulfilment", "pick up or delivery"], ["delivery_date", "the pick-up or delivery date"], ["reference", "their reference / purchase order number"], ["contact_name", "contact name"], ["email", "email"]];
+    const missingDetails = () => NEED.filter(x => !S.details[x[0]]).map(x => x[1]).concat(S.details.fulfilment === "delivery" && !S.details.delivery_address ? ["the delivery address"] : []);
+
     const K = () => window.orderInbox.kit;
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -171,12 +183,12 @@
         const base = await k.apiBase();
         // What the customer told us goes on the quote first, so the order carries it.
         const head = {};
-        if (d.job_name) head.externalDocumentNumber = String(d.job_name).slice(0, 35);
+        if (d.reference || d.job_name) head.externalDocumentNumber = String(d.reference || d.job_name).slice(0, 35);
         if (d.email) head.email = String(d.email).slice(0, 80);
         if (d.phone) head.phoneNumber = String(d.phone).slice(0, 30);
         if (Object.keys(head).length) {
             const r0 = await fetch(base + "/salesQuotes(" + qt.id + ")", { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify(head) });
-            if (!r0.ok) staffNote("The job name / contact could not be written on " + qt.number + " (" + k.errText(r0.status, await r0.text()) + "). They are in the Work Description.");
+            if (!r0.ok) staffNote("The reference / contact could not be written on " + qt.number + " (" + k.errText(r0.status, await r0.text()) + "). They are in the Work Description.");
         }
         const r = await fetch(base + "/salesQuotes(" + qt.id + ")/Microsoft.NAV.makeOrder", { method: "POST", headers: await k.hdr() });
         if (!r.ok) throw new Error("Wiise would not turn " + qt.number + " into an order: " + k.errText(r.status, await r.text()));
@@ -190,6 +202,18 @@
             } catch (e) { console.warn("[AI Bot] order look-up:", e.message || e); }
         }
         if (!so) throw new Error("Wiise made the order from " + qt.number + " but its number could not be read back. A staff member can find it in Wiise by the quote number.");
+        // The date the customer wants it. Never a reason to lose the order.
+        if (d.delivery_date) {
+            let ok = false, why = "";
+            try {
+                const hit = await k.getAll(base + "/salesOrders?$filter=" + encodeURIComponent("number eq '" + k.q(so.number) + "'") + "&$select=id,number");
+                if (hit[0]) {
+                    const rd = await fetch(base + "/salesOrders(" + hit[0].id + ")", { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ requestedDeliveryDate: d.delivery_date }) });
+                    ok = rd.ok; if (!ok) why = k.errText(rd.status, await rd.text());
+                } else why = "the order was not found";
+            } catch (e) { why = String((e && e.message) || e); }
+            if (!ok) staffNote("The Requested Delivery Date (" + d.delivery_date + ") could not be written on " + so.number + " (" + why.slice(0, 160) + "). Enter it in Wiise; it is in the Work Description.");
+        }
         // Contact, job and notes for the people who pick and make it. Never a reason to lose the order.
         const work = workText();
         if (work) {
@@ -203,8 +227,9 @@
     function workText() {
         const d = S.details, out = [];
         if (d.contact_name) out.push("Contact: " + d.contact_name + (d.phone ? " " + d.phone : "") + (d.email ? " " + d.email : ""));
+        if (d.reference) out.push("Customer reference / PO: " + d.reference);
         if (d.job_name) out.push("Job: " + d.job_name);
-        if (d.fulfilment) out.push(d.fulfilment === "pickup" ? "PICK UP" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "DELIVERY" + (d.delivery_address ? " to " + d.delivery_address : ""));
+        if (d.fulfilment) out.push((d.fulfilment === "pickup" ? "PICK UP" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "DELIVERY" + (d.delivery_address ? " to " + d.delivery_address : "")) + (d.delivery_date ? " on " + d.delivery_date : ""));
         if (d.notes) out.push(d.notes);
         out.push("Order taken by the AI Bot chat.");
         return out.join("\n").slice(0, 1000);
@@ -537,14 +562,15 @@
             },
         },
         set_details: {
-            description: "Record what the customer tells you about themselves and the job. Call it whenever they give any of these; pass an empty string for anything not given. Needed before an order can be placed: contact_name and email. job_name becomes the order's reference (External Document No.).",
-            schema: obj({ contact_name: STR, email: STR, phone: STR, job_name: { type: "string", description: "Job name or the customer's own order number, at most 35 characters." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: STR, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
+            description: "Record what the customer tells you about themselves and the job. Call it whenever they give any of these; pass an empty string for anything not given. Needed before an order can be placed: fulfilment, delivery_date, reference, contact_name, email, and delivery_address when it is a delivery. reference becomes the order's External Document No. in Wiise.",
+            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: STR, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
             say: () => "Noting the details…",
             run: async i => {
-                ["contact_name", "email", "phone", "job_name", "fulfilment", "pickup_branch", "delivery_address", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
+                if (i.delivery_date && String(i.delivery_date).trim()) { const dd = String(i.delivery_date).trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || isNaN(new Date(dd))) throw new Error("delivery_date must be a real date written YYYY-MM-DD."); if (dd < K().today()) throw new Error("That date (" + dd + ") is in the past. Today is " + K().today() + ". Ask the customer again."); }
+                ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "pickup_branch", "delivery_address", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
                 if (S.details.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(S.details.email)) { const bad = S.details.email; delete S.details.email; throw new Error("'" + bad + "' is not a complete email address. Ask the customer to spell it again."); }
-                const missing = ["contact_name", "email"].filter(k => !S.details[k]);
-                return { recorded: S.details, still_needed_before_ordering: missing };
+                if (S.details.reference) S.details.reference = S.details.reference.slice(0, 35);
+                return { recorded: S.details, still_needed_before_ordering: missingDetails() };
             },
         },
         place_order: {
@@ -554,8 +580,8 @@
             run: async () => {
                 if (S.order) return { placed: true, order_number: S.order.number, note: "This order was already placed." };
                 if (!S.quote || !S.quote.lines.length) throw new Error("There is nothing on the quote to order.");
-                const missing = ["contact_name", "email"].filter(k => !S.details[k]);
-                if (missing.length) throw new Error("Still needed from the customer before ordering: " + missing.join(" and ").replace(/_/g, " ") + ". Ask, then call set_details.");
+                const missing = missingDetails();
+                if (missing.length) throw new Error("Still needed from the customer before ordering: " + missing.join(", ") + ". Ask, then call set_details.");
                 await refreshQuote();
                 say({ t: "quote", q: JSON.parse(JSON.stringify(quoteOut())) });
                 if (!(await gate({ t: "approve", total: S.quote.inc, number: S.quote.number }))) return { placed: false, reason: "The customer pressed 'Not yet' on the screen. Ask what they would like to change." };
@@ -620,6 +646,9 @@
             "THE PRODUCT GUIDE",
             "product_guide opens the printed catalogue: it shows the customer the page with pictures and gives you its text (what the product is, sizes, cutout dimensions, what suits what, what is made to order). Use it when the customer is unsure what they need, asks what something looks like, or needs dimensions; and show a page when it helps them choose. Item numbers on a guide page are real, but always confirm with search_items or add_line, because Wiise is the source for what can be sold and at what price.",
             "",
+            "BUTTONS ON THE SCREEN",
+            "Every item you show with show_items has buttons the customer can press: Add to order (with a quantity), See it (opens its product guide page) and More info. A press arrives as an ordinary customer message, for example 'Please add 2 x CIL8 to my order'; act on it as on any typed request. Prefer show_items whenever you offer choices, so the customer can press instead of typing.",
+            "",
             "STOCK",
             "Use check_stock before promising anything. If this branch does not have enough but another branch does, tell the customer which branch has it and offer the choice: collect from that branch, or order here and a team member arranges a transfer. Record their choice with set_details (fulfilment, pickup_branch, notes).",
             "",
@@ -627,8 +656,16 @@
             "The quote lives in Wiise. add_line puts a stock item on it and returns the customer's real price. price_check gives a price without adding. change_quantity and remove_line edit it. show_quote puts the whole quote on their screen.",
             "When no stock item fits, the product may be made to order or specially bought: use add_special_line (read its rules). Collect every detail first (sizes, material, quantity). A staff member prices it on the spot. If the customer only needs something a stock item nearly matches, show them the stock item as the quicker option.",
             "",
+            "ORDER DETAILS FIRST",
+            "Take the order details at the very start of the chat, before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
+            "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: the full delivery address, the day they want it, and who to contact on site if it is not them.",
+            "b) Their reference, purchase order number or external document number (it goes on the order as the External Document No.). If they have none, ask for a job name and use it as the reference.",
+            "c) Contact name, email address and phone number.",
+            "d) Job or site name, when it is not already the reference.",
+            "If the customer opens with a product request, note it, tell them you will get straight to it, and take these details first. Only skip ahead when they say they are just checking a price or stock; then take the details before any order. Never ask again for something already recorded.",
+            "",
             "PLACING THE ORDER",
-            "1. Before ordering you need the customer's contact name and email, and ask for a job name or their own order number, and whether they will pick up or want delivery. Record them with set_details as they come up; do not interrogate them all at once at the start.",
+            "1. place_order refuses until these are recorded: pick up or delivery, the date, the reference, contact name and email, and the address for a delivery. If one is still missing, ask for it.",
             "2. show_quote, then ask the customer to confirm.",
             "3. Only when they clearly say yes, call place_order. The screen asks them once more, and a customer without an account pays a staff member at that point.",
             "4. When the order is placed, tell them the order number, then call send_documents and tell them truthfully what was sent.",
@@ -766,7 +803,7 @@
         let m;
         if ((m = /add\s+(\d+)\s*(?:x|of|off)?\s*([A-Za-z0-9-]{3,})/i.exec(t))) return use("add_line", { item_number: m[2].toUpperCase(), quantity: +m[1] });
         if (/cushion|made to order|special/i.test(t)) return use("add_special_line", { kind: "SM", description: "2 off 345x345x125 C/Box", description_2: "Galv", quantity: 1, unit: "EACH" });
-        if (/detail/i.test(t)) return use("set_details", { contact_name: "Sam Demo", email: "sam@example.com", phone: "", job_name: "Demo job 12", fulfilment: "pickup", pickup_branch: "", delivery_address: "", notes: "" });
+        if (/detail/i.test(t)) return use("set_details", { contact_name: "Sam Demo", email: "sam@example.com", phone: "", reference: "PO 4471", job_name: "Demo job 12", delivery_date: K().today(), fulfilment: "pickup", pickup_branch: "", delivery_address: "", notes: "" });
         if (/quote|total/i.test(t)) return use("show_quote", {});
         if (/^(yes|ok|go ahead|place)/i.test(t)) return use("place_order", {});
         if (/staff|person|human/i.test(t)) return use("call_staff", { reason: "The customer asked for a person." });
@@ -846,6 +883,13 @@
 #abRoot table.ab-h td.ab-open { white-space: normal; padding: 0; }
 #abRoot .ab-talk, #abRoot .ab-talk td, #abRoot .ab-talk th { white-space: normal; overflow-wrap: anywhere; }
 #abRoot .ab-talk .ab-b { max-width: 78%; }
+#abRoot .ab-acts { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 9px; }
+#abRoot .ab-btn.ab-mini { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+#abRoot .ab-qty { width: 50px; padding: 4px 5px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); background: transparent; color: inherit; font: inherit; font-size: 12.5px; }
+#abRoot .ab-talk .ab-acts { display: none; }
+#abRoot .ab-zoom { position: fixed; inset: 0; z-index: 9000; background: rgba(10,12,30,.82); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+#abRoot .ab-zoom img { max-width: 96vw; max-height: 92vh; border-radius: 8px; background: #fff; box-shadow: 0 10px 50px rgba(0,0,0,.6); cursor: default; }
+#abRoot .ab-zoom button { position: fixed; top: 16px; right: 20px; width: 44px; height: 44px; border-radius: 22px; border: 0; background: #fff; color: #111; font-size: 24px; font-weight: 700; cursor: pointer; line-height: 1; }
 #abRoot .ab-who { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; opacity: .7; margin-bottom: 2px; }
 #abRoot .ab-talk { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 14px; max-height: 520px; overflow-y: auto; overscroll-behavior: contain; }
 #abRoot .ab-end { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #e65100; border-radius: 9px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -856,7 +900,7 @@
         const root = $("abRoot"); if (!root) return;
         if (!$("abCss")) { const st = document.createElement("style"); st.id = "abCss"; st.textContent = CSS; document.head.appendChild(st); }
         root.innerHTML = '<div class="ab-head"><h2>AI Bot</h2><span class="ab-chip">TRIAL · ONLY YOU</span><span id="abCust"></span><span style="flex:1"></span><span id="abAiSwitch"></span><span id="abCost" class="ab-sub" style="margin:0"></span><button class="ab-btn" data-ab="restart" id="abRestart" style="display:none">Start again</button></div>'
-            + '<div id="abEnd"></div><div id="abMain"></div><div id="abHist"></div>';
+            + '<div id="abEnd"></div><div id="abMain"></div><div id="abHist"></div><div id="abZoom"></div>';
         root.addEventListener("click", onClick);
         window.addEventListener("bcst-ai-mode", () => draw());
         root.addEventListener("input", onInput);
@@ -879,7 +923,7 @@
         if (e.t === "bot") return '<div class="ab-b ab-bot">' + esc(e.text) + "</div>";
         if (e.t === "note") return '<div class="ab-note">' + esc(e.text) + "</div>";
         if (e.t === "staff") return '<div class="ab-gate"><h4>Staff member needed</h4>' + esc(e.text) + "</div>";
-        if (e.t === "items") return '<div class="ab-card"><div class="ab-items">' + e.cards.map(c => '<div class="ab-item"><b>' + esc(c.item_number) + "</b><small>" + esc(c.description) + (c.unit ? " · " + esc(c.unit.toLowerCase()) : "") + "</small>" + stockHtml(c) + "</div>").join("") + "</div></div>";
+        if (e.t === "items") return '<div class="ab-card"><div class="ab-items">' + e.cards.map(c => '<div class="ab-item"><b>' + esc(c.item_number) + "</b><small>" + esc(c.description) + (c.unit ? " · " + esc(c.unit.toLowerCase()) : "") + "</small>" + stockHtml(c) + itemBtns(c) + "</div>").join("") + "</div></div>";
         if (e.t === "pic") {
             const u = PICS[e.id];
             if (!u) catPicture(e.id);
@@ -889,8 +933,20 @@
         return "";
     }
 
+    // The little buttons under each item shown in the chat (not in the history).
+    function itemBtns(c) {
+        const no = escA(c.item_number), inGuide = CAT && CAT.byCode[c.item_number];
+        return '<div class="ab-acts"><input class="ab-qty" type="number" min="1" step="1" value="1" aria-label="Quantity" title="Quantity"><button class="ab-btn ab-mini ab-main" data-ab="it-add" data-no="' + no + '">Add to order</button>'
+            + (inGuide ? '<button class="ab-btn ab-mini" data-ab="it-see" data-no="' + no + '">See it</button>' : "") + '<button class="ab-btn ab-mini" data-ab="it-info" data-no="' + no + '">More info</button></div>';
+    }
+
     function gateHtml(g) {
         if (g.t === "approve") return '<div class="ab-gate ab-cust"><h4>Place this order?</h4>Quote ' + esc(g.number) + ", total <b>" + money(g.total) + '</b> including GST.<div class="ab-row"><button class="ab-btn ab-go" data-ab="gate-yes">Yes, place the order</button><button class="ab-btn" data-ab="gate-no">Not yet</button></div></div>';
+        // Staff-only prompts: nothing to press or read until the staff password is typed.
+        if ((g.t === "pay" || g.t === "price") && !g.open) return '<div class="ab-gate"><h4>' + (g.t === "pay" ? "Please see a staff member to pay" : "A staff member will price this for you") + "</h4>"
+            + (g.t === "pay" ? "Your order is placed as soon as a staff member has taken your payment." : "This one is made or bought specially, so a staff member sets the price.")
+            + '<div class="ab-row"><label>Staff password<input id="abPw" type="password" autocomplete="off" spellcheck="false"></label><button class="ab-btn ab-main" data-ab="gate-unlock">Unlock</button></div>'
+            + (g.bad ? '<div class="ab-sub" style="margin:8px 0 0;color:#c62828">That password is not right.</div>' : "") + "</div>";
         if (g.t === "pay") return '<div class="ab-gate"><h4>Staff only: take payment</h4>This customer has no account. Take <b>' + money(g.total) + "</b> (including GST) for quote " + esc(g.number) + ' before the order is placed.<div class="ab-row"><button class="ab-btn ab-main" data-ab="gate-yes">Payment received</button><button class="ab-btn" data-ab="gate-no">Not paid</button></div></div>';
         if (g.t === "price") {
             const sp = SPECIAL[g.kind];
@@ -904,7 +960,7 @@
     function drawSide() {
         const el = $("abSide"); if (!el) return;
         const qt = S.quote, d = S.details;
-        const det = [["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Job", d.job_name], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + d.delivery_address : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
+        const det = [["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Reference / PO", d.reference], ["Job", d.job_name], ["Date wanted", d.delivery_date], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + d.delivery_address : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
         el.innerHTML = "<h3>" + (S.order ? "Sales order " + esc(S.order.number) + (demo() ? "" : wiiseDocLinkHtml("Sales Order", S.order.number)) + ' <span class="ab-chip ab-g">PLACED</span>' : qt ? "Quote " + esc(qt.number) + (demo() ? "" : wiiseDocLinkHtml("Sales Quote", qt.number)) : "Quote") + "</h3>"
             + '<div class="ab-sub">' + (S.order ? "Made from quote " + esc(qt.number) + "." : qt ? "Live in Wiise. Prices and discounts are Wiise's own for this customer." : "Starts in Wiise when the first item or price is asked for.") + "</div>"
             + quoteTable(qt ? quoteOut() : null)
@@ -941,7 +997,7 @@
         }
         const log = $("abLog");
         const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-        const keep = {}; ["abCostIn", "abSellIn"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
+        const keep = {}; ["abCostIn", "abSellIn", "abPw"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
         log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : "");
         Object.keys(keep).forEach(id => { if ($(id)) $(id).value = keep[id]; });
         if (near || S.gate) log.scrollTop = log.scrollHeight;
@@ -978,6 +1034,17 @@
     // In the history every message carries who said it.
     const histEntry = e => e.t === "me" ? '<div class="ab-b ab-me"><span class="ab-who">Customer</span>' + esc(e.text) + "</div>" : e.t === "bot" ? '<div class="ab-b ab-bot"><span class="ab-who">AI Bot</span>' + esc(e.text) + "</div>" : entryHtml(e);
 
+    // A picture opened large over the page: click outside it, the cross or Esc closes it.
+    function zoomSrc(src) { const z = $("abZoom"); if (!z) return; z.innerHTML = src ? '<div class="ab-zoom" data-ab="zoom-x"><button data-ab="zoom-x" aria-label="Close" title="Close">×</button><img src="' + escA(src) + '" alt="Product guide page" data-ab="zoom-keep"></div>' : ""; }
+    function zoom(id) {
+        if (!id) return zoomSrc(null);
+        const u = PICS[id];
+        if (u && u !== "wait" && u !== "failed") return zoomSrc(u);
+        if (!u) catPicture(id);
+        let n = 0; const t = setInterval(() => { const v = PICS[id]; if (v && v !== "wait") { clearInterval(t); if (v !== "failed") zoomSrc(v); } else if (++n > 40) clearInterval(t); }, 250);
+    }
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && $("abZoom") && $("abZoom").innerHTML) zoomSrc(null); });
+
     function suggest(text) {
         const box = $("abSug"); if (!box) return;
         const t = text.trim().toLowerCase();
@@ -996,7 +1063,7 @@
         catalogue().catch(e => console.warn("[AI Bot] product guide:", e.message || e));
         $("abMain").innerHTML = "";
         locNames();
-        say({ t: "bot", text: "Hi" + (cash ? "" : ", " + S.cust.name) + ". What can I get for you today?" });
+        say({ t: "bot", text: "Hi" + (cash ? "" : ", " + S.cust.name) + ". Before we pick your items, a few quick details so the order is ready at the end. Will you pick this up, or would you like it delivered?" });
         const inp = $("abInput"); if (inp) inp.focus();
     }
 
@@ -1011,6 +1078,8 @@
         if (e.key !== "Enter") return;
         if (e.target.id === "abInput") { e.preventDefault(); const v = e.target.value; e.target.value = ""; send(v); }
         if (e.target.id === "abWho") { const first = document.querySelector("#abSug [data-ab=pick]"); if (first) startChat(first.dataset.no, first.dataset.no === K().NO_ACCOUNT_CUSTOMER); }
+        if (e.target.id === "abPw") { const u = document.querySelector('#abRoot [data-ab="gate-unlock"]'); if (u) u.click(); }
+        if (e.target.classList && e.target.classList.contains("ab-qty")) { const u = e.target.parentNode.querySelector('[data-ab="it-add"]'); if (u) u.click(); }
         if (e.target.id === "abSellIn" || e.target.id === "abCostIn") { const b = document.querySelector('#abRoot [data-ab="gate-price"]'); if (b) b.click(); }
     }
     async function onClick(e) {
@@ -1019,7 +1088,12 @@
         if (a === "send") { const inp = $("abInput"), v = inp.value; inp.value = ""; send(v); }
         else if (a === "pick") startChat(b.dataset.no, b.dataset.no === K().NO_ACCOUNT_CUSTOMER);
         else if (a === "cash") startChat(K().NO_ACCOUNT_CUSTOMER, true);
-        else if (a === "gate-yes") closeGate(true);
+        else if (a === "gate-unlock") { const g = S.gate, v = $("abPw") ? $("abPw").value : ""; if (!g) return; staffPwOk(v).then(ok => { if (S.gate !== g) return; g.open = ok; g.bad = !ok; draw(); const f = $(ok ? "abCostIn" : "abPw"); if (f) { if (!ok) f.value = ""; f.focus(); } }); }
+        else if (a === "gate-yes") { if (S.gate && S.gate.t !== "approve" && !S.gate.open) return; closeGate(true); }
+        else if (a === "it-add") { const q = Math.max(1, Math.round(num((b.parentNode.querySelector(".ab-qty") || {}).value) || 1)); send("Please add " + q + " x " + b.dataset.no + " to my order."); }
+        else if (a === "it-info") send("Tell me more about " + b.dataset.no + ": what it is, its sizes and what it suits.");
+        else if (a === "it-see") { const pg = CAT && (CAT.byCode[b.dataset.no] || [])[0]; if (pg) { say({ t: "pic", id: pg.id, printed: pg.printed, section: pg.section }); zoom(pg.id); } }
+        else if (a === "zoom-x") zoom(null);
         else if (a === "gate-no") closeGate(null);
         else if (a === "gate-price") {
             const sell = K().nz($("abSellIn").value), cost = K().nz($("abCostIn").value), msg = $("abPriceMsg");
@@ -1027,7 +1101,7 @@
             if (cost > 0 && sell < cost) { if (b.dataset.sure !== "1") { b.dataset.sure = "1"; msg.textContent = "The sell price is below the cost. Press the button again if that is right."; msg.style.color = "#c62828"; return; } }
             closeGate({ sell: Math.round(sell * 100) / 100, cost: Math.round(cost * 100) / 100 });
         }
-        else if (a === "zoom") window.open(b.getAttribute("src"), "_blank", "noopener");
+        else if (a === "zoom") zoomSrc(b.getAttribute("src"));
         else if (a === "hist-row") { if (e.target.closest("a")) return; HV.open[b.dataset.id] = !HV.open[b.dataset.id]; drawHist(); }
         else if (a === "hist-xl") histExport();
         else if (a === "hist-retry") histInit(true);
