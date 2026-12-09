@@ -33,6 +33,11 @@
 
    The rules live in build(), a plain function of the rows (no page, no
    Wiise), so the test rig can run it on its own.
+   AI ACTION SUMMARY (Faik, 2026-12-10): a button that has Claude write a
+   to-do list from the open entries, shows it, and emails it to the
+   signed-in person with an Excel list attached. The Claude API key is
+   typed into the page and kept ONLY in this browser (localStorage). It
+   must never be written into this file: the repository is public.
    Keep help.js in step when tiles, columns or controls change.
    ============================================================ */
 (function () {
@@ -312,7 +317,7 @@
 
     async function load() {
         if (!allowed() || S.status === "loading") return;
-        S.status = "loading"; S.err = ""; S.notes = []; render();
+        S.status = "loading"; S.err = ""; S.notes = []; AI.out = null; AI.err = ""; AI.note = ""; render();
         showBusy("Loading Trade A/C " + CUST, "Reading the customer ledger from Wiise…"); setBusyProgress(0, true);
         try {
             const od = BC_ODATA_URL + "/Company('" + encodeURIComponent(await bcGetCompanyInternalName()) + "')/";
@@ -400,6 +405,11 @@
         #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
         @media (max-width: 1300px) { #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
         #taRoot .ta-more { margin:10px 0 4px; text-align:center; }
+        #taRoot .ta-ai { margin:0 0 14px; padding:12px 16px; border:1px solid rgba(128,128,128,.35); border-radius:6px; font-size:12.5px; }
+        #taRoot .ta-ai h3 { margin:0 0 8px; font-size:14px; }
+        #taRoot .ta-ai .ta-ai-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+        #taRoot .ta-ai input[type=password] { min-width:340px; }
+        #taRoot .ta-ai-prev { margin-top:12px; padding:16px 20px; background:#fff; color:#1a1a1a; border-radius:6px; max-height:560px; overflow:auto; }
     `;
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
     const signed = n => `<span class="${n < 0 ? "ta-neg" : "ta-pos"}">${fmtMoneyFull(n)}</span>`;
@@ -414,8 +424,10 @@
     function shell() {
         return `<style>${CSS}</style>
         <div class="hint rr-hint"><span>Customer ${CUST} · Trade A/C-Electrical (COD). This account should always be $0: every invoice here should have its payment applied. The toolbar dates and filters do not apply here. <span id="taAsOf"></span></span>
-            <span class="rr-tgt"><button type="button" class="more-btn" id="taReload" title="Read the account again from Wiise">Reload from Wiise</button></span></div>
+            <span class="rr-tgt"><button type="button" class="more-btn" data-ta-ai="open" title="Have the AI write a to-do list for this account from the figures on this page, then email it to yourself with an Excel list attached">AI action summary</button>
+                <button type="button" class="more-btn" id="taReload" title="Read the account again from Wiise">Reload from Wiise</button></span></div>
         <div id="taNotes"></div>
+        <div id="taAi"></div>
         <div class="kpi-row ta-tiles">
             <div class="kpi k-rev"><div class="label">Balance Now</div><div class="value" id="taKBal">—</div><div class="sub" id="taKBalSub">&nbsp;</div></div>
             <div class="kpi k-gp"><div class="label">Owing On Open Invoices</div><div class="value" id="taKOwed">—</div><div class="sub" id="taKOwedSub">&nbsp;</div></div>
@@ -464,6 +476,8 @@
             const jump = e.target.closest("[data-ta-jump]");
             if (jump) { const id = +jump.dataset.taJump, m = S.model.byId.get(id); if (m) { e.preventDefault(); S.h.on = true; S.h.type = ""; S.h.state = ""; S.h.q = m.no; S.open.add("h" + id); render(); $("taHWrap").scrollIntoView({ behavior: "smooth", block: "start" }); } return; }
             if (e.target.closest("a")) return;
+            const ai = e.target.closest("[data-ta-ai]");
+            if (ai) { aiClick(ai.dataset.taAi); return; }
             if (e.target.closest("#taReload")) { load(); return; }
             if (e.target.closest("#taHToggle")) { S.h.on = !S.h.on; render(); return; }
             if (e.target.closest("#taHMoreBtn")) { S.h.limit += 300; render(); return; }
@@ -529,6 +543,239 @@
         return '<dl class="ta-chain">' + rows.join("") + "</dl>";
     }
 
+    // ---------------------------------------------------------------
+    // AI action summary (Faik, 2026-12-10)
+    // One button: Claude turns the open entries into a plain to-do list for accounts, the page shows
+    // it, and "Email it to me" sends it from the signed-in person's own Outlook to their own address
+    // with an Excel list attached. Read-only: nothing is written to Wiise.
+    //   - Every figure comes from build(); the AI only writes the words. checkOf() then looks for any
+    //     document number the AI mentioned that is not on the account, and any open entry it left out.
+    //   - The Claude API key is typed into the page and kept only in this browser. NEVER put a key in
+    //     this file: the repository is public and a published key is cancelled within minutes.
+    //   - factsOf / pairsOf / summaryHtml / workbookOf take the model and nothing from the page, so a
+    //     scheduled robot can reuse them later for a daily email.
+    // ---------------------------------------------------------------
+    const AI_KEY = "bcstTradeAcAiKey", AI_MODEL = "claude-opus-5-5", AI_SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
+    const AI = { open: false, busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null };
+    const aiKey = () => { try { return localStorage.getItem(AI_KEY) || ""; } catch (e) { return ""; } };
+    const myMail = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
+    const r2 = n => cents(n) / 100;
+    const openSorted = M => M.entries.filter(e => e.open).sort((a, b) => REASON_ORDER.indexOf(a.reason) - REASON_ORDER.indexOf(b.reason) || Math.abs(b.rem) - Math.abs(a.rem));
+    const nosOf = (M, ids) => ids.map(id => (M.byId.get(id) || {}).no).filter(Boolean);
+    const byReason = M => REASON_ORDER.map(k => { const l = M.entries.filter(e => e.open && e.reason === k); return { k, n: l.length, amt: l.reduce((t, e) => t + cents(e.rem), 0) / 100 }; }).filter(r => r.n);
+
+    // Invoice + the payment or credit that looks like it belongs to it.
+    function pairsOf(M) {
+        const out = [];
+        for (const p of openSorted(M)) {
+            if (p.reason !== "unapplied" && p.reason !== "amount") continue;
+            for (const id of p.match) { const c = M.byId.get(id); if (c) out.push({ inv: p, pay: c, sure: p.reason === "unapplied" }); }
+        }
+        return out;
+    }
+
+    // What the AI is given: the page's own figures and reasons, nothing else.
+    function factsOf(M) {
+        return {
+            account: CUST + " Trade A/C-Electrical (COD), a cash-sale account that should always be $0.00",
+            today: M.today,
+            balance_now: r2(M.balance),
+            owing_on_open_invoices: { entries: M.owed.n, total: r2(M.owed.amt) },
+            money_in_not_applied: { entries: M.credit.n, total: r2(M.credit.amt) },
+            totals_by_reason: byReason(M).map(r => ({ reason: REASONS[r.k].label, what_it_means: REASONS[r.k].tip, entries: r.n, total_still_open: r.amt })),
+            pairs_to_apply: pairsOf(M).map(x => ({ invoice: x.inv.no, invoice_still_open: r2(x.inv.rem), payment_or_credit: x.pay.no, payment_still_open: r2(x.pay.rem),
+                how_sure: x.sure ? "the payment names this invoice, its order or its quote" : "same amount only, no reference: check before applying" })),
+            open_entries: openSorted(M).map(e => ({
+                document: e.no, type: e.type, posted: e.date, days_old: e.days, branch: e.branch, reference: e.ext || e.desc, order: e.order, quote: e.quote,
+                raised_by: raisedBy(M, e), posted_by: e.user, amount: r2(e.amt), still_open: r2(e.rem), past_due: !!e.overdue,
+                reason: REASONS[e.reason].label, detail: e.why, matches: nosOf(M, e.match),
+            })),
+        };
+    }
+
+    const AI_SCHEMA = {
+        type: "object", additionalProperties: false, required: ["headline", "sections", "after"],
+        properties: {
+            headline: { type: "string" },
+            sections: { type: "array", items: { type: "object", additionalProperties: false, required: ["title", "summary", "actions"], properties: {
+                title: { type: "string" }, summary: { type: "string" },
+                actions: { type: "array", items: { type: "object", additionalProperties: false, required: ["text", "documents"], properties: {
+                    text: { type: "string" }, documents: { type: "array", items: { type: "string" } } } } },
+            } } },
+            after: { type: "string" },
+        },
+    };
+    const AI_SYSTEM = [
+        "You write the daily to-do list for the accounts staff of Vic Air Supplies, an Australian HVAC wholesaler that runs Wiise (Microsoft Business Central).",
+        "It is about customer account 2420, Trade A/C-Electrical (COD). This is the cash-sale account: every sale on it is paid on the spot, so every invoice should have its payment applied and the balance should be $0.00. When it is not $0.00, somebody has to work out why and fix it by hand. Your list replaces that detective work.",
+        "",
+        "You are given the open entries on the account as JSON. A program has already read them from Wiise and worked out, for each one, the most likely reason it is open (\"reason\" and \"detail\") and which other entries it matches (\"matches\" and \"pairs_to_apply\"). Those facts are correct; your job is to turn them into clear instructions a busy accounts person can follow from top to bottom.",
+        "",
+        "Rules that matter most:",
+        "- Use only the facts given. Copy every document number and every amount exactly as given. Do not work out new totals yourself: the totals you may quote are the ones in balance_now, owing_on_open_invoices, money_in_not_applied and totals_by_reason. A wrong number here sends someone to apply the wrong payment.",
+        "- Every open entry must appear in exactly one action, so nothing is forgotten. In each action, list in \"documents\" every document number that action talks about, copied exactly.",
+        "- One action is one thing to do: for example apply one payment to one invoice. When several entries need the very same treatment and no pairing (for example ten unpaid invoices to chase), one action may list them all, each with its amount and date.",
+        "- Say plainly how sure the match is. A payment that names the invoice, its order or its quote can be applied. A match on amount alone must be checked first, and say so.",
+        "",
+        "Put the sections in the order that clears the most with the least effort, and leave out any section that has no entries:",
+        "1. Apply now: payments or credits that name an open invoice. Say which payment goes to which invoice, the amount of each, and what is left over or still short if they are not equal.",
+        "2. Check, then apply: same amount but no reference.",
+        "3. Chase: invoices with no payment found or only part paid. Biggest and oldest first, with who raised and who posted them when known, because that is who to ask.",
+        "4. Money sitting on the account: payments made up front on an order or quote (nothing to do until the order is invoiced, then apply), money left over after paying an invoice (refund or apply elsewhere), payments that name something already settled or not found, payments with no reference, credit notes and refunds not applied. Say what to do for each kind.",
+        "5. Wait: invoices so new that the payment may not be banked or keyed yet.",
+        "",
+        "headline: one or two sentences with the balance now and the two or three things that would bring it closest to $0.00.",
+        "Each section summary: one or two sentences with how many entries and the total, from totals_by_reason when the section is one reason.",
+        "after: one or two sentences on what will still be open once the applying is done and why (for example prepaid orders waiting to be invoiced), without inventing a figure.",
+        "",
+        "Style: plain Australian English, short sentences, no accounting jargon beyond invoice, payment, credit note, refund and apply. Money as $1,234.56. Dates as 9 Dec 2026. No markdown, no bullet characters, no headings inside the text: the page does the layout.",
+    ].join("\n");
+
+    let _sdk = null;
+    const sdk = () => _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
+    async function askAi(M) {
+        const Anthropic = await sdk();
+        const client = new Anthropic({ apiKey: aiKey(), dangerouslyAllowBrowser: true });      // the owner's own key, straight to Claude
+        let res;
+        try {
+            res = await client.beta.messages.create({
+                model: AI_MODEL,
+                max_tokens: 16000,
+                // If a safety classifier declines, the API re-runs the request on its default fallback model.
+                betas: ["server-side-fallback-2026-07-01"],
+                fallbacks: "default",
+                output_config: { effort: "high", format: { type: "json_schema", schema: AI_SCHEMA } },
+                system: AI_SYSTEM,
+                messages: [{ role: "user", content: "Today is " + M.today + ". Here is the account:\n\n" + JSON.stringify(factsOf(M)) }],
+            });
+        } catch (e) {
+            if (Anthropic.AuthenticationError && e instanceof Anthropic.AuthenticationError) throw new Error("Claude did not accept the API key. Press Change key and paste it again.");
+            if (Anthropic.PermissionDeniedError && e instanceof Anthropic.PermissionDeniedError) throw new Error("This API key is not allowed to use the model. Check the key's workspace in the Claude Console.");
+            if (Anthropic.RateLimitError && e instanceof Anthropic.RateLimitError) throw new Error("The AI service is busy or the key's limit is reached. Wait a minute and try again.");
+            if (Anthropic.BadRequestError && e instanceof Anthropic.BadRequestError) throw new Error("The AI service could not take the request (" + String(e.message || "").slice(0, 200) + "). If it mentions credit, add credit to the key's account in the Claude Console.");
+            if (Anthropic.APIConnectionError && e instanceof Anthropic.APIConnectionError) throw new Error("The AI service could not be reached. Check your connection and try again.");
+            throw new Error("The AI summary failed: " + String((e && e.message) || e).slice(0, 220));
+        }
+        if (res.stop_reason === "refusal") throw new Error("The AI service declined to write the summary.");
+        if (res.stop_reason === "max_tokens") throw new Error("The summary came out too long to finish. Try again.");
+        let out;
+        try { out = JSON.parse(res.content.filter(b => b.type === "text").map(b => b.text).join("")); } catch (e) { throw new Error("The AI answer could not be understood. Try again."); }
+        if (!out || !Array.isArray(out.sections)) throw new Error("The AI answer could not be understood. Try again.");
+        return out;
+    }
+
+    // Did the AI stick to the account? unknown = numbers it mentioned that are nowhere on the account; missing = open entries it left out.
+    function checkOf(M, out) {
+        const known = new Set(M.entries.map(e => e.no)); for (const k of M.orders.keys()) known.add(k); for (const k of M.quotes.keys()) known.add(k);
+        const used = new Set();
+        for (const s of out.sections) for (const a of s.actions || []) for (const d of a.documents || []) used.add(String(d).trim());
+        return { unknown: [...used].filter(d => d && !known.has(d)), missing: [...new Set(M.entries.filter(e => e.open && !used.has(e.no)).map(e => e.no))] };
+    }
+
+    // The summary as HTML with its own colours and inline styles, so the same text works on the page and in Outlook.
+    function summaryHtml(M, out, chk, at) {
+        const cell = (label, value, sub) => '<td style="padding:8px 14px; border:1px solid #d9d9d9; vertical-align:top;"><div style="font-size:11px; color:#666; text-transform:uppercase; letter-spacing:.4px;">' + esc(label)
+            + '</div><div style="font-size:18px; font-weight:700; color:#1a1a1a;">' + esc(value) + '</div><div style="font-size:11px; color:#666;">' + esc(sub) + "</div></td>";
+        const ents = n => plural(n, "entry").replace("entrys", "entries");
+        let h = '<div style="font-family:Segoe UI,Arial,sans-serif; font-size:14px; line-height:1.45; color:#1a1a1a;">'
+            + '<h2 style="margin:0 0 4px; font-size:19px;">Trade A/C ' + CUST + ": what to do</h2>"
+            + '<div style="margin:0 0 12px; font-size:12px; color:#666;">' + esc(fmtDate(M.today)) + " · figures read from Wiise" + (at ? " at " + esc(at) : "") + "</div>"
+            + '<table style="border-collapse:collapse; margin:0 0 14px;"><tr>'
+            + cell("Balance now", fmtMoneyFull(M.balance), "should be $0.00")
+            + cell("Owing on open invoices", fmtMoneyFull(M.owed.amt), ents(M.owed.n))
+            + cell("Money in, not applied", fmtMoneyFull(M.credit.amt), ents(M.credit.n))
+            + cell("No payment found", fmtMoneyFull(M.nopay.amt), plural(M.nopay.n, "invoice")) + "</tr></table>"
+            + '<p style="margin:0 0 14px; font-weight:600;">' + esc(out.headline) + "</p>";
+        out.sections.forEach((s, i) => {
+            h += '<h3 style="margin:16px 0 4px; font-size:15px; color:#0d47a1;">' + (i + 1) + ". " + esc(s.title) + "</h3>"
+                + (s.summary ? '<p style="margin:0 0 6px; color:#444;">' + esc(s.summary) + "</p>" : "")
+                + '<ol style="margin:0 0 0 22px; padding:0;">' + (s.actions || []).map(a => '<li style="margin:0 0 5px;">' + esc(a.text) + "</li>").join("") + "</ol>";
+        });
+        if (out.after) h += '<p style="margin:16px 0 0;"><b>After that:</b> ' + esc(out.after) + "</p>";
+        if (chk && chk.unknown.length) h += '<p style="margin:14px 0 0; padding:8px 12px; background:#fff3e0; border-left:4px solid #e65100;"><b>Check before acting:</b> the summary mentions ' + esc(chk.unknown.join(", "))
+            + ", which is not a document on this account.</p>";
+        if (chk && chk.missing.length) h += '<p style="margin:14px 0 0; padding:8px 12px; background:#fff8e1; border-left:4px solid #f9a825;">' + plural(chk.missing.length, "open entry").replace("entrys", "entries")
+            + " not mentioned above (" + esc(chk.missing.slice(0, 20).join(", ")) + (chk.missing.length > 20 ? ", …" : "") + "). They are in the attached list.</p>";
+        return h + '<p style="margin:18px 0 0; font-size:11.5px; color:#777;">The figures and matches come straight from Wiise through the sales tool; the wording is written by AI. Every open entry is in the attached Excel list. Nothing was changed in Wiise.</p></div>';
+    }
+
+    // The Excel list: everything open (with what to do), the pairs to apply, and the totals per reason.
+    function workbookOf(M) {
+        const sheet = (name, head, rows, widths) => { const ws = XLSX.utils.aoa_to_sheet([head].concat(rows)); ws["!cols"] = widths.map(w => ({ wch: w })); if (rows.length) ws["!autofilter"] = { ref: ws["!ref"] }; XLSX.utils.book_append_sheet(wb, ws, name); };
+        const wb = XLSX.utils.book_new();
+        sheet("To do", ["Reason", "Type", "Document", "Posted", "Days", "Branch", "Reference", "Order", "Raised by", "Posted by", "Amount", "Still open", "Past due", "What we know", "Matches with", "Done?"],
+            openSorted(M).map(e => [REASONS[e.reason].label, e.type, e.no, fmtDate(e.date), e.days, e.branch, e.ext || e.desc, e.order || e.quote, raisedBy(M, e), e.user, r2(e.amt), r2(e.rem), e.overdue ? "yes" : "", e.why, nosOf(M, e.match).join(", "), ""]),
+            [34, 12, 14, 12, 6, 8, 26, 12, 14, 14, 12, 12, 9, 90, 22, 8]);
+        sheet("Pairs to apply", ["Invoice", "Invoice date", "Invoice still open", "Payment / credit", "Type", "Payment date", "Payment still open", "How sure", "Note", "Done?"],
+            pairsOf(M).map(x => [x.inv.no, fmtDate(x.inv.date), r2(x.inv.rem), x.pay.no, x.pay.type, fmtDate(x.pay.date), r2(x.pay.rem), x.sure ? "Names the invoice, order or quote" : "Same amount only: check first", x.inv.why, ""]),
+            [14, 12, 16, 16, 12, 12, 18, 32, 90, 8]);
+        sheet("Totals by reason", ["Reason", "Entries", "Still open", "What it means"],
+            byReason(M).map(r => [REASONS[r.k].label, r.n, r.amt, REASONS[r.k].tip]).concat([["Balance now", M.entries.filter(e => e.open).length, r2(M.balance), "Should be $0.00"]]),
+            [40, 9, 14, 110]);
+        return wb;
+    }
+    const xlsxName = M => "Trade AC " + CUST + " to-do " + M.today + ".xlsx";
+
+    async function emailSummary() {
+        const me = myMail();
+        if (!me) throw new Error("You are not signed in.");
+        const acc = bcMsalInstance.getAllAccounts()[0], scopes = ["https://graph.microsoft.com/Mail.Send"];
+        let token;      // first, while the click still counts for the one-off "send mail as you" approval window
+        try { token = (await bcMsalInstance.acquireTokenSilent({ scopes, account: acc })).accessToken; } catch (e) { token = (await bcMsalInstance.acquireTokenPopup({ scopes, account: acc })).accessToken; }
+        const M = S.model;
+        const msg = { message: { subject: "Trade A/C " + CUST + ": what to do, " + fmtDate(M.today) + " (balance " + fmtMoneyFull(M.balance) + ")",
+            body: { contentType: "HTML", content: summaryHtml(M, AI.out, AI.chk, AI.at) },
+            toRecipients: [{ emailAddress: { address: me } }],      // the person who pressed the button, nobody else
+            attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: xlsxName(M), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(workbookOf(M), { type: "base64", bookType: "xlsx" }) }] }, saveToSentItems: true };
+        const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
+        if (!r.ok) { let t = ""; try { t = ((await r.json()).error || {}).message || ""; } catch (e) { } throw new Error("Outlook refused the email (" + r.status + "). " + t); }
+        return me;
+    }
+
+    async function aiClick(what) {
+        if (AI.busy) return;
+        const run = async (busy, f) => { AI.busy = busy; AI.err = ""; AI.note = ""; renderAi(); try { await f(); } catch (e) { console.error("[Trade A/C] AI summary:", e); AI.err = String((e && e.message) || e); } finally { AI.busy = ""; renderAi(); } };
+        if (what === "open") { AI.open = !AI.open; AI.keyEdit = false; }
+        else if (what === "change") AI.keyEdit = true;
+        else if (what === "cancel") AI.keyEdit = false;
+        else if (what === "remove") { try { localStorage.removeItem(AI_KEY); } catch (e) { } AI.keyEdit = false; AI.note = "The key has been removed from this browser."; }
+        else if (what === "save") {
+            const v = ($("taAiKey").value || "").trim();
+            if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(v)) { AI.err = "That does not look like a Claude API key. It starts with sk-ant- and has no spaces."; AI.drawn = null; renderAi(); return; }
+            try { localStorage.setItem(AI_KEY, v); } catch (e) { AI.err = "This browser would not keep the key (private window?)."; renderAi(); return; }
+            AI.keyEdit = false; AI.err = ""; AI.note = "Key saved in this browser only.";
+        }
+        else if (what === "write") return run("write", async () => { const M = S.model; const out = await askAi(M); AI.out = out; AI.chk = checkOf(M, out); AI.at = S.at; });
+        else if (what === "send") return run("send", async () => { const to = await emailSummary(); AI.note = "Sent to " + to + " with " + xlsxName(S.model) + " attached."; });
+        else if (what === "xlsx") { try { XLSX.writeFile(workbookOf(S.model), xlsxName(S.model)); } catch (e) { AI.err = "The Excel file could not be made: " + String(e.message || e); } }
+        renderAi();
+    }
+
+    function renderAi() {
+        const box = $("taAi"); if (!box) return;
+        let h = "";
+        if (AI.open) {
+            const key = aiKey(), M = S.model, dis = AI.busy ? " disabled" : "";
+            h = '<div class="ta-ai"><h3>AI action summary</h3>';
+            if (!key || AI.keyEdit) {
+                h += '<div style="margin-bottom:8px;">Paste the Claude API key for this tab. It is kept only in this browser on this computer: it is not in the tool\'s code, not in SharePoint, and is sent nowhere but to Claude itself.</div>'
+                    + '<div class="ta-ai-row"><input type="password" id="taAiKey" class="mini-select" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">'
+                    + '<button type="button" class="more-btn" data-ta-ai="save">Save key</button>' + (key ? '<button type="button" class="more-btn" data-ta-ai="cancel">Cancel</button>' : "") + "</div>";
+            } else {
+                h += '<div class="ta-ai-row"><button type="button" class="more-btn" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ">" + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
+                    + (AI.out ? '<button type="button" class="more-btn" data-ta-ai="send"' + dis + ">" + (AI.busy === "send" ? "Sending…" : "Email it to me (" + esc(myMail() || "not signed in") + ")") + "</button>"
+                        + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
+                    + '<span class="ta-dim">Key ending …' + esc(key.slice(-4)) + '</span><button type="button" class="more-btn" data-ta-ai="change"' + dis + '>Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button></div>"
+                    + (M ? "" : '<div class="ta-dim" style="margin-top:8px;">Waiting for the account to load from Wiise.</div>');
+            }
+            if (AI.err) h += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
+            if (AI.note) h += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
+            if (AI.out && M && !AI.keyEdit) h += '<div class="ta-ai-prev">' + summaryHtml(M, AI.out, AI.chk, AI.at) + "</div>";
+            h += "</div>";
+        }
+        if (h !== AI.drawn) { box.innerHTML = h; AI.drawn = h; }      // only redraw on a real change, so a key being typed is not wiped by the page redrawing
+    }
+
     function render() {
         const sec = document.querySelector('section[data-tab-content="tradeAc"]');
         if (!sec) return;
@@ -546,6 +793,7 @@
         if (M && M.exact) notes.push('<div class="ta-note ta-ok">Payment-to-invoice links are read straight from Wiise\'s applied entries.</div>');
         if (S.notes.length) notes.push('<div class="ta-note">' + S.notes.map(esc).join("<br>") + "</div>");
         $("taNotes").innerHTML = notes.join("");
+        renderAi();
         if (!M) { root.querySelector("#taTable tbody").innerHTML = `<tr><td colspan="11" class="empty">${S.status === "loading" ? "Reading the account from Wiise…" : "Nothing loaded."}</td></tr>`; return; }
 
         // ---- tiles ----
@@ -625,5 +873,5 @@
     }
 
     window.renderTradeAc = render;
-    window.tradeAc = { state: S, build, reload: load, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
+    window.tradeAc = { state: S, build, reload: load, ai: { state: AI, factsOf, pairsOf, checkOf, summaryHtml, workbookOf }, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
 })();
