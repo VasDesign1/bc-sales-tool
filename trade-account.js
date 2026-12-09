@@ -64,12 +64,13 @@
         onquote:   { side: "credit", tint: "k-rev",  label: "Paid on a quote: no order yet",        tip: "The payment names a quote that has not been turned into an order or invoice." },
         waiting:   { side: "credit", tint: "k-avg",  label: "Payment waiting to be applied",        tip: "The payment names an order, quote or invoice whose invoice is still open on this account. Applying them clears both." },
         guess:     { side: "credit", tint: "k-loc",  label: "Likely for an invoice of the same amount", tip: "No reference on it, but an open invoice has exactly this amount still owing." },
+        leftover:  { side: "credit", tint: "k-qty",  label: "Left over after paying its invoice",   tip: "This payment or credit was applied to the invoice it names and some of it is left. The customer paid or was credited more than the invoice: refund the difference, or apply it to another invoice of the same customer." },
         settled:   { side: "credit", tint: "k-gpp",  label: "Its invoice is already settled",       tip: "The payment names an order or invoice that is already closed on this account, so it may be a double payment or the invoice was closed with the wrong payment." },
         badref:    { side: "credit", tint: "k-cust", label: "Reference not found in Wiise",         tip: "The payment names an order, quote or invoice number that is not on this account (deleted, mistyped, or for another customer)." },
         noref:     { side: "credit", tint: "k-gpp",  label: "No reference on it",                   tip: "Nothing in the description says what this money or credit is for, and no open invoice has the same amount." },
         credit:    { side: "credit", tint: "k-qty",  label: "Credit note not applied",              tip: "A credit note that has not been applied to an invoice or refunded." },
     };
-    const REASON_ORDER = ["nopay", "unapplied", "amount", "part", "fresh", "refund", "prepaid", "onquote", "waiting", "guess", "settled", "badref", "noref", "credit"];
+    const REASON_ORDER = ["nopay", "unapplied", "amount", "part", "fresh", "refund", "prepaid", "onquote", "waiting", "guess", "leftover", "settled", "badref", "noref", "credit"];
     const TYPE_SHORT = { "Invoice": "INV", "Payment": "PAY", "Credit Memo": "CR", "Refund": "REF", "Finance Charge Memo": "FIN", "Reminder": "REM" };
 
     // ---------------------------------------------------------------
@@ -189,6 +190,9 @@
                     say(c, "waiting", "Names " + ref.no + ": invoice " + openInv.map(p => p.no).join(", ") + " is still open with " + money(owing) + " owing"
                         + (diff === 0 ? ", the same amount. Applying them clears both." : diff > 0 ? ", " + money(diff / 100) + " more than this " + what + "." : ", " + money(-diff / 100) + " less than this " + what + "."), openInv.map(p => p.id));
                     for (const p of openInv) { if (!claimed.has(p.id)) claimed.set(p.id, []); claimed.get(p.id).push(c); }
+                } else if (r.invoices.some(p => c.links.some(l => l.id === p.id))) {
+                    const mine = r.invoices.filter(p => c.links.some(l => l.id === p.id));
+                    say(c, "leftover", money(c.rem - c.amt) + " of this " + what + " was applied to " + mine.map(p => p.no).join(", ") + ", which is now closed; " + money(-c.rem) + " is left over. Refund it, or apply it to another invoice of the same customer.", mine.map(p => p.id));
                 } else if (r.invoices.length) {
                     say(c, "settled", "Names " + ref.no + ", but invoice " + r.invoices.map(p => p.no).join(", ") + " is already closed"
                         + (r.invoices[0].closedAt ? " (settled " + fmtDate(r.invoices[0].closedAt) + (exact && r.invoices[0].links.length ? " with " + r.invoices[0].links.map(l => (byId.get(l.id) || {}).no).filter(Boolean).join(", ") : "") + ")" : "")
