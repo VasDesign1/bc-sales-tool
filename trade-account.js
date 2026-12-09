@@ -405,11 +405,9 @@
         #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
         @media (max-width: 1300px) { #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
         #taRoot .ta-more { margin:10px 0 4px; text-align:center; }
-        #taRoot .ta-ai { margin:0 0 14px; padding:12px 16px; border:1px solid rgba(128,128,128,.35); border-radius:6px; font-size:12.5px; }
-        #taRoot .ta-ai h3 { margin:0 0 8px; font-size:14px; }
-        #taRoot .ta-ai .ta-ai-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-        #taRoot .ta-ai input[type=password] { min-width:340px; }
-        #taRoot .ta-ai-prev { margin-top:12px; padding:16px 20px; background:#fff; color:#1a1a1a; border-radius:6px; max-height:560px; overflow:auto; }
+        #taRoot .ta-ai .panel-header input[type=password] { width:300px; max-width:100%; }
+        #taRoot .ta-ai-body { padding:12px 18px 16px; font-size:12.5px; }
+        #taRoot .ta-ai-prev { margin-top:12px; max-height:640px; overflow:auto; border:1px solid rgba(128,128,128,.3); }
     `;
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
     const signed = n => `<span class="${n < 0 ? "ta-neg" : "ta-pos"}">${fmtMoneyFull(n)}</span>`;
@@ -424,8 +422,7 @@
     function shell() {
         return `<style>${CSS}</style>
         <div class="hint rr-hint"><span>Customer ${CUST} · Trade A/C-Electrical (COD). This account should always be $0: every invoice here should have its payment applied. The toolbar dates and filters do not apply here. <span id="taAsOf"></span></span>
-            <span class="rr-tgt"><button type="button" class="more-btn" data-ta-ai="open" title="Have the AI write a to-do list for this account from the figures on this page, then email it to yourself with an Excel list attached">AI action summary</button>
-                <button type="button" class="more-btn" id="taReload" title="Read the account again from Wiise">Reload from Wiise</button></span></div>
+            <span class="rr-tgt"><button type="button" class="more-btn" id="taReload" title="Read the account again from Wiise">Reload from Wiise</button></span></div>
         <div id="taNotes"></div>
         <div id="taAi"></div>
         <div class="kpi-row ta-tiles">
@@ -545,7 +542,7 @@
 
     // ---------------------------------------------------------------
     // AI action summary (Faik, 2026-12-10)
-    // One button: Claude turns the open entries into a plain to-do list for accounts, the page shows
+    // A panel that is always shown (no button to open it). Claude turns the open entries into a plain to-do list for accounts, the page shows
     // it, and "Email it to me" sends it from the signed-in person's own Outlook to their own address
     // with an Excel list attached. Read-only: nothing is written to Wiise.
     //   - Every figure comes from build(); the AI only writes the words. checkOf() then looks for any
@@ -556,7 +553,7 @@
     //     scheduled robot can reuse them later for a daily email.
     // ---------------------------------------------------------------
     const AI_KEY = "bcstTradeAcAiKey", AI_MODEL = "claude-opus-5-5", AI_SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
-    const AI = { open: false, busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null };
+    const AI = { busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null };
     const aiKey = () => { try { return localStorage.getItem(AI_KEY) || ""; } catch (e) { return ""; } };
     const myMail = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
     const r2 = n => cents(n) / 100;
@@ -672,32 +669,53 @@
         return { unknown: [...used].filter(d => d && !known.has(d)), missing: [...new Set(M.entries.filter(e => e.open && !used.has(e.no)).map(e => e.no))] };
     }
 
-    // The summary as HTML with its own colours and inline styles, so the same text works on the page and in Outlook.
-    function summaryHtml(M, out, chk, at) {
-        const cell = (label, value, sub) => '<td style="padding:8px 14px; border:1px solid #d9d9d9; vertical-align:top;"><div style="font-size:11px; color:#666; text-transform:uppercase; letter-spacing:.4px;">' + esc(label)
-            + '</div><div style="font-size:18px; font-weight:700; color:#1a1a1a;">' + esc(value) + '</div><div style="font-size:11px; color:#666;">' + esc(sub) + "</div></td>";
-        const ents = n => plural(n, "entry").replace("entrys", "entries");
-        let h = '<div style="font-family:Segoe UI,Arial,sans-serif; font-size:14px; line-height:1.45; color:#1a1a1a;">'
-            + '<h2 style="margin:0 0 4px; font-size:19px;">Trade A/C ' + CUST + ": what to do</h2>"
-            + '<div style="margin:0 0 12px; font-size:12px; color:#666;">' + esc(fmtDate(M.today)) + " · figures read from Wiise" + (at ? " at " + esc(at) : "") + "</div>"
-            + '<table style="border-collapse:collapse; margin:0 0 14px;"><tr>'
-            + cell("Balance now", fmtMoneyFull(M.balance), "should be $0.00")
-            + cell("Owing on open invoices", fmtMoneyFull(M.owed.amt), ents(M.owed.n))
-            + cell("Money in, not applied", fmtMoneyFull(M.credit.amt), ents(M.credit.n))
-            + cell("No payment found", fmtMoneyFull(M.nopay.amt), plural(M.nopay.n, "invoice")) + "</tr></table>"
-            + '<p style="margin:0 0 14px; font-weight:600;">' + esc(out.headline) + "</p>";
-        out.sections.forEach((s, i) => {
-            h += '<h3 style="margin:16px 0 4px; font-size:15px; color:#0d47a1;">' + (i + 1) + ". " + esc(s.title) + "</h3>"
-                + (s.summary ? '<p style="margin:0 0 6px; color:#444;">' + esc(s.summary) + "</p>" : "")
-                + '<ol style="margin:0 0 0 22px; padding:0;">' + (s.actions || []).map(a => '<li style="margin:0 0 5px;">' + esc(a.text) + "</li>").join("") + "</ol>";
-        });
-        if (out.after) h += '<p style="margin:16px 0 0;"><b>After that:</b> ' + esc(out.after) + "</p>";
-        if (chk && chk.unknown.length) h += '<p style="margin:14px 0 0; padding:8px 12px; background:#fff3e0; border-left:4px solid #e65100;"><b>Check before acting:</b> the summary mentions ' + esc(chk.unknown.join(", "))
-            + ", which is not a document on this account.</p>";
-        if (chk && chk.missing.length) h += '<p style="margin:14px 0 0; padding:8px 12px; background:#fff8e1; border-left:4px solid #f9a825;">' + plural(chk.missing.length, "open entry").replace("entrys", "entries")
-            + " not mentioned above (" + esc(chk.missing.slice(0, 20).join(", ")) + (chk.missing.length > 20 ? ", …" : "") + "). They are in the attached list.</p>";
-        return h + '<p style="margin:18px 0 0; font-size:11.5px; color:#777;">The figures and matches come straight from Wiise through the sales tool; the wording is written by AI. Every open entry is in the attached Excel list. Nothing was changed in Wiise.</p></div>';
+    // The summary laid out like the Daily Snapshot email: Calibri 11pt, one centred column, a deeper tone behind
+    // the whole message, a pale bordered card per part, generous gaps. Tables and inline styles only, so Outlook
+    // draws it the same as the page. col = { page, ink } in #rrggbb (the tab's own colours); the same HTML is the
+    // on-page preview and the body of the email.
+    const AI_WIDTH = 760;
+    function pageColours() {
+        const hex = (rgb, fb) => { const m = /(\d+)\D+(\d+)\D+(\d+)/.exec(rgb || ""); return m && !/,\s*0\)$/.test(rgb) ? "#" + [1, 2, 3].map(i => (+m[i]).toString(16).padStart(2, "0")).join("") : fb; };
+        try { const cs = getComputedStyle(document.body); return { page: hex(cs.backgroundColor, "#ffffff"), ink: hex(cs.color, "#1f2430") }; } catch (e) { return { page: "#ffffff", ink: "#1f2430" }; }
     }
+    function summaryHtml(M, out, chk, at, col) {
+        col = col || { page: "#ffffff", ink: "#1f2430" };
+        const mix = (a, b, t) => "#" + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, "0")).join("");
+        const page = col.page, ink = col.ink, light = [1, 3, 5].reduce((s, i) => s + parseInt(page.slice(i, i + 2), 16), 0) / 3 > 128;
+        const outer = mix(page, ink, 0.16), card = light ? mix(page, "#ffffff", 0.7) : mix(page, ink, 0.07), line = mix(page, ink, 0.28), soft = mix(ink, card, 0.38);
+        const FONT = "font-family:Calibri,Segoe UI,Arial,sans-serif;font-size:11pt;color:" + ink + ";";
+        const gap = h => '<tr><td height="' + h + '" style="height:' + h + 'px;font-size:1px;line-height:1px;">&nbsp;</td></tr>';
+        const space = h => '<div style="height:' + h + 'px;line-height:' + h + 'px;font-size:1px;">&nbsp;</div>';
+        const cardRow = (inner, bg, edge) => '<tr><td align="left" bgcolor="' + (bg || card) + '" style="background-color:' + (bg || card) + ";border:1px solid " + line + ";" + (edge ? "border-left:5px solid " + edge + ";" : "") + 'padding:20px 24px 18px;">' + inner + "</td></tr>";
+        const title = t => '<div style="' + FONT + 'font-size:14pt;font-weight:700;letter-spacing:.3px;">' + t + "</div>";
+        const small = t => '<div style="' + FONT + "font-size:10pt;color:" + soft + ';padding-top:3px;">' + t + "</div>";
+        const para = (t, more) => '<div style="' + FONT + "line-height:1.5;" + (more || "") + '">' + t + "</div>";
+        // document numbers in bold, so the eye finds them
+        const bold = (text, docs) => { let h = esc(text); for (const d of [...new Set(docs || [])].filter(Boolean).sort((a, b) => b.length - a.length)) h = h.split(esc(d)).join("\u0001" + esc(d) + "\u0002"); return h.replace(/\u0001/g, '<strong style="font-weight:700;">').replace(/\u0002/g, "</strong>"); };
+        const ents = n => plural(n, "entry").replace("entrys", "entries");
+        const fig = (label, value, sub, last) => '<td width="25%" valign="top" style="width:25%;padding:14px 16px;' + (last ? "" : "border-right:1px solid " + line + ";") + '">'
+            + '<div style="' + FONT + "font-size:8.5pt;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:" + soft + ';">' + esc(label) + "</div>"
+            + '<div style="' + FONT + 'font-size:16pt;font-weight:700;padding-top:4px;">' + esc(value) + "</div>"
+            + '<div style="' + FONT + "font-size:9.5pt;color:" + soft + ';padding-top:2px;">' + esc(sub) + "</div></td>";
+        let rows = cardRow(title("Trade A/C " + CUST + ": what to do") + small(esc(fmtDate(M.today)) + " &nbsp;·&nbsp; figures read from Wiise" + (at ? " at " + esc(at) : "")) + space(16) + para(esc(out.headline), "font-weight:700;"))
+            + gap(20)
+            + '<tr><td bgcolor="' + page + '" style="background-color:' + page + ";border:1px solid " + line + ';padding:0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
+            + fig("Balance now", fmtMoneyFull(M.balance), "should be $0.00") + fig("Owing on open invoices", fmtMoneyFull(M.owed.amt), ents(M.owed.n))
+            + fig("Money in, not applied", fmtMoneyFull(M.credit.amt), ents(M.credit.n)) + fig("No payment found", fmtMoneyFull(M.nopay.amt), plural(M.nopay.n, "invoice"), true) + "</tr></table></td></tr>";
+        out.sections.forEach((s, i) => {
+            const acts = (s.actions || []).map((a, j) => '<tr><td valign="top" width="30" style="width:30px;' + FONT + "font-weight:700;line-height:1.5;padding:0 0 " + (j === s.actions.length - 1 ? 0 : 12) + 'px;">' + (j + 1) + ".</td>"
+                + '<td valign="top" style="' + FONT + "line-height:1.5;padding:0 0 " + (j === s.actions.length - 1 ? 0 : 12) + 'px;">' + bold(a.text, a.documents) + "</td></tr>").join("");
+            rows += gap(24) + cardRow(title((i + 1) + ". " + esc(s.title)) + (s.summary ? small(esc(s.summary)) : "")
+                + (acts ? space(16) + '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">' + acts + "</table>" : ""));
+        });
+        if (out.after) rows += gap(24) + cardRow(title("After that") + space(10) + para(esc(out.after)));
+        if (chk && chk.unknown.length) rows += gap(24) + cardRow(para("<strong>Check before acting.</strong> The summary mentions " + esc(chk.unknown.join(", ")) + ", which is not a document on this account."), null, "#e65100");
+        if (chk && chk.missing.length) rows += gap(24) + cardRow(para("<strong>" + ents(chk.missing.length) + " not mentioned above:</strong> " + esc(chk.missing.slice(0, 20).join(", ")) + (chk.missing.length > 20 ? ", …" : "") + ". They are in the attached list."), null, "#f9a825");
+        rows += gap(22) + '<tr><td align="center" style="' + FONT + "font-size:9.5pt;line-height:1.5;color:" + mix(ink, outer, 0.3) + ';padding:0 24px;">The figures and matches come straight from Wiise through the Sales Analytics tool; the wording is written by AI.<br>Every open entry is in the attached Excel list. Nothing was changed in Wiise.</td></tr>';
+        return '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="' + outer + '" style="background-color:' + outer + ';"><tr><td align="center" style="padding:22px 14px 28px;">'
+            + '<table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" width="' + AI_WIDTH + '" style="width:' + AI_WIDTH + 'px;max-width:100%;margin:0 auto;">' + rows + "</table></td></tr></table>";
+    }
+    const emailDoc = (inner, col) => '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;padding:0;">' + inner + "</body></html>";
 
     // The Excel list: everything open (with what to do), the pairs to apply, and the totals per reason.
     function workbookOf(M) {
@@ -724,7 +742,7 @@
         try { token = (await bcMsalInstance.acquireTokenSilent({ scopes, account: acc })).accessToken; } catch (e) { token = (await bcMsalInstance.acquireTokenPopup({ scopes, account: acc })).accessToken; }
         const M = S.model;
         const msg = { message: { subject: "Trade A/C " + CUST + ": what to do, " + fmtDate(M.today) + " (balance " + fmtMoneyFull(M.balance) + ")",
-            body: { contentType: "HTML", content: summaryHtml(M, AI.out, AI.chk, AI.at) },
+            body: { contentType: "HTML", content: emailDoc(summaryHtml(M, AI.out, AI.chk, AI.at, pageColours())) },
             toRecipients: [{ emailAddress: { address: me } }],      // the person who pressed the button, nobody else
             attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: xlsxName(M), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(workbookOf(M), { type: "base64", bookType: "xlsx" }) }] }, saveToSentItems: true };
         const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
@@ -735,8 +753,7 @@
     async function aiClick(what) {
         if (AI.busy) return;
         const run = async (busy, f) => { AI.busy = busy; AI.err = ""; AI.note = ""; renderAi(); try { await f(); } catch (e) { console.error("[Trade A/C] AI summary:", e); AI.err = String((e && e.message) || e); } finally { AI.busy = ""; renderAi(); } };
-        if (what === "open") { AI.open = !AI.open; AI.keyEdit = false; }
-        else if (what === "change") AI.keyEdit = true;
+        if (what === "change") AI.keyEdit = true;
         else if (what === "cancel") AI.keyEdit = false;
         else if (what === "remove") { try { localStorage.removeItem(AI_KEY); } catch (e) { } AI.keyEdit = false; AI.note = "The key has been removed from this browser."; }
         else if (what === "save") {
@@ -753,26 +770,23 @@
 
     function renderAi() {
         const box = $("taAi"); if (!box) return;
-        let h = "";
-        if (AI.open) {
-            const key = aiKey(), M = S.model, dis = AI.busy ? " disabled" : "";
-            h = '<div class="ta-ai"><h3>AI action summary</h3>';
-            if (!key || AI.keyEdit) {
-                h += '<div style="margin-bottom:8px;">Paste the Claude API key for this tab. It is kept only in this browser on this computer: it is not in the tool\'s code, not in SharePoint, and is sent nowhere but to Claude itself.</div>'
-                    + '<div class="ta-ai-row"><input type="password" id="taAiKey" class="mini-select" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">'
-                    + '<button type="button" class="more-btn" data-ta-ai="save">Save key</button>' + (key ? '<button type="button" class="more-btn" data-ta-ai="cancel">Cancel</button>' : "") + "</div>";
-            } else {
-                h += '<div class="ta-ai-row"><button type="button" class="more-btn" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ">" + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
-                    + (AI.out ? '<button type="button" class="more-btn" data-ta-ai="send"' + dis + ">" + (AI.busy === "send" ? "Sending…" : "Email it to me (" + esc(myMail() || "not signed in") + ")") + "</button>"
-                        + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
-                    + '<span class="ta-dim">Key ending …' + esc(key.slice(-4)) + '</span><button type="button" class="more-btn" data-ta-ai="change"' + dis + '>Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button></div>"
-                    + (M ? "" : '<div class="ta-dim" style="margin-top:8px;">Waiting for the account to load from Wiise.</div>');
-            }
-            if (AI.err) h += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
-            if (AI.note) h += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
-            if (AI.out && M && !AI.keyEdit) h += '<div class="ta-ai-prev">' + summaryHtml(M, AI.out, AI.chk, AI.at) + "</div>";
-            h += "</div>";
+        const key = aiKey(), M = S.model, dis = AI.busy ? " disabled" : "", me = myMail();
+        let ctl, body = "";
+        if (!key || AI.keyEdit) {
+            ctl = '<input type="password" id="taAiKey" class="mini-select" placeholder="Paste the key here: sk-ant-…" autocomplete="off" spellcheck="false">'
+                + '<button type="button" class="more-btn go" data-ta-ai="save">Save key</button>' + (key ? '<button type="button" class="more-btn" data-ta-ai="cancel">Cancel</button>' : "");
+            body += '<div>This needs a Claude API key. It is kept only in this browser on this computer: it is not in the tool\'s code, not in SharePoint, and is sent nowhere but to Claude itself.</div>';
+        } else {
+            ctl = '<button type="button" class="more-btn' + (AI.out ? "" : " go") + '" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ' title="Have the AI write a to-do list for accounts from the figures on this page">' + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
+                + (AI.out ? '<button type="button" class="more-btn go" data-ta-ai="send"' + dis + ' title="Sends the summary below from your own Outlook to ' + escapeAttr(me || "your own address") + ', with the Excel list attached">' + (AI.busy === "send" ? "Sending…" : "Email it to me") + "</button>"
+                    + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
+                + '<button type="button" class="more-btn" data-ta-ai="change"' + dis + ' title="Key ending …' + escapeAttr(key.slice(-4)) + ', kept only in this browser">Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button>";
         }
+        if (AI.err) body += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
+        if (AI.note) body += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
+        if (AI.out && M && !AI.keyEdit) body += '<div class="ta-ai-prev">' + summaryHtml(M, AI.out, AI.chk, AI.at, pageColours()) + "</div>";
+        const h = '<div class="panel ta-ai"><div class="panel-header"><h2>AI action summary</h2><div class="meta">' + (AI.out ? "written at " + esc(AI.at) + (me ? " · emails to " + esc(me) : "") : "a to-do list for accounts, written from the figures on this page") + "</div>"
+            + '<div class="sni-ctl">' + ctl + "</div></div>" + (body ? '<div class="ta-ai-body">' + body + "</div>" : "") + "</div>";
         if (h !== AI.drawn) { box.innerHTML = h; AI.drawn = h; }      // only redraw on a real change, so a key being typed is not wiped by the page redrawing
     }
 
