@@ -64,6 +64,17 @@
         try { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(v || "").trim())); return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("") === STAFF_PW_SHA256; }
         catch (e) { return false; }
     }
+    // The enabled Wiise users, for the staff member who takes a payment to pick their own Assigned User ID.
+    let USERS = null;
+    async function wiiseUsers() {
+        if (USERS) return USERS;
+        if (demo()) return (USERS = ["DEMO USER", "SAM DEMO"]);
+        try {
+            const r = await fetch(BC_API_BASE + "/api/microsoft/automation/v2.0/companies(" + (await bcGetCompanyId()) + ")/users?$top=500", { headers: await K().hdr() });
+            if (r.ok) USERS = Array.from(new Set(((await r.json()).value || []).filter(u => u.state === "Enabled" && u.userName).map(u => String(u.userName).toUpperCase()))).sort();
+        } catch (e) {}
+        return USERS || [];
+    }
     // What must be known before an order can be placed.
     const NEED = [["fulfilment", "pick up or delivery"], ["delivery_date", "the pick-up or delivery date"], ["reference", "their reference / purchase order number"], ["contact_name", "contact name"], ["email", "email"]];
     const missingDetails = () => NEED.filter(x => !S.details[x[0]]).map(x => x[1]).concat(S.details.fulfilment === "delivery" && !S.details.delivery_address ? ["the delivery address"] : []);
@@ -202,6 +213,17 @@
             } catch (e) { console.warn("[AI Bot] order look-up:", e.message || e); }
         }
         if (!so) throw new Error("Wiise made the order from " + qt.number + " but its number could not be read back. A staff member can find it in Wiise by the quote number.");
+        // The staff member who took the payment owns the order. Never a reason to lose the order.
+        if (S.assignTo) {
+            let ok = false, why = "";
+            try {
+                const sd = k.odBase() + "/salesDocuments(" + so.id + ")";
+                const ra = await fetch(sd, { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ assignedUserId: S.assignTo }) });
+                if (ra.ok) { let now = {}; try { now = await ra.json(); } catch (e) {} ok = !now.assignedUserId || String(now.assignedUserId).toUpperCase() === S.assignTo; if (!ok) why = "Wiise did not keep it"; }
+                else why = k.errText(ra.status, await ra.text());
+            } catch (e) { why = String((e && e.message) || e); }
+            staffNote(ok ? "Order " + so.number + " assigned to " + S.assignTo + " in Wiise." : "Assigned User ID " + S.assignTo + " could not be set on " + so.number + " (" + why.slice(0, 160) + "). Set it in Wiise.");
+        }
         // The date the customer wants it. Never a reason to lose the order.
         if (d.delivery_date) {
             let ok = false, why = "";
@@ -231,6 +253,7 @@
         if (d.job_name) out.push("Job: " + d.job_name);
         if (d.fulfilment) out.push((d.fulfilment === "pickup" ? "PICK UP" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "DELIVERY" + (d.delivery_address ? " to " + d.delivery_address : "")) + (d.delivery_date ? " on " + d.delivery_date : ""));
         if (d.notes) out.push(d.notes);
+        if (S.assignTo) out.push("Payment taken by " + S.assignTo + ".");
         out.push("Order taken by the AI Bot chat.");
         return out.join("\n").slice(0, 1000);
     }
@@ -389,7 +412,7 @@
         if (!st.cust || !st.log.some(e => e.t === "me")) return;
         histPut({ id: st.id, at: st.at, end: new Date().toISOString(), by: me(), custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
             quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, key: st.testKey ? "test" : "relay", calls: st.calls, said: st.log.filter(e => e.t === "me").length,
-            log: st.log.map(slim), staff: st.staff });
+            log: st.log.map(slim), staff: st.staff, details: Object.assign({}, st.details), assignedTo: st.assignTo || "" });
     }
 
     // =====================================================================
@@ -587,8 +610,10 @@
                 if (!(await gate({ t: "approve", total: S.quote.inc, number: S.quote.number }))) return { placed: false, reason: "The customer pressed 'Not yet' on the screen. Ask what they would like to change." };
                 if (S.cust.cash) {
                     S.status = "Waiting for a staff member to take payment…"; draw();
-                    if (!(await gate({ t: "pay", total: S.quote.inc, number: S.quote.number }))) return { placed: false, reason: "Payment was not taken, so the order was NOT placed. The quote " + S.quote.number + " is still there. Tell the customer a staff member will help them." };
-                    staffNote("Payment of " + money(S.quote.inc) + " confirmed by a staff member.");
+                    const paid = await gate({ t: "pay", total: S.quote.inc, number: S.quote.number });
+                    if (paid) S.assignTo = paid.user;
+                    if (!paid) return { placed: false, reason: "Payment was not taken, so the order was NOT placed. The quote " + S.quote.number + " is still there. Tell the customer a staff member will help them." };
+                    staffNote("Payment of " + money(S.quote.inc) + " confirmed by " + S.assignTo + ".");
                 }
                 S.status = "Wiise is turning the quote into an order…"; draw();
                 S.order = await makeOrder();
@@ -777,7 +802,13 @@
 
     // A pause in the middle of a tool: the screen asks a person (the customer, or a staff member) and the tool waits.
     function gate(g) { return new Promise(res => { g.done = res; S.gate = g; draw(); }); }
-    function closeGate(answer) { const g = S.gate; if (!g) return; S.gate = null; g.done(answer); draw(); }
+    function closeGate(answer) {
+        const g = S.gate; if (!g) return;
+        staffNote(g.t === "approve" ? (answer ? "The customer pressed 'Yes, place the order' (quote " + g.number + ", " + money(g.total) + ")." : "The customer pressed 'Not yet' on the order prompt.")
+            : g.t === "pay" ? (answer ? "A staff member pressed 'Payment received' (" + money(g.total) + "). Assigned User ID given: " + answer.user + "." : "A staff member pressed 'Not paid'. The order was not placed.")
+            : (answer ? "A staff member priced the " + g.kind + " item at " + money(answer.sell) + " excl. GST" + (answer.cost ? " (cost " + money(answer.cost) + ")" : "") + "." : "A staff member pressed 'Cannot price it now' for the " + g.kind + " item."));
+        S.gate = null; g.done(answer); draw();
+    }
 
     function say(entry) { S.log.push(entry); draw(); }
     function staffNote(text) { S.staff.push({ at: new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }), text: text }); drawSide(); }
@@ -890,6 +921,8 @@
 #abRoot .ab-zoom { position: fixed; inset: 0; z-index: 9000; background: rgba(10,12,30,.82); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
 #abRoot .ab-zoom img { max-width: 96vw; max-height: 92vh; border-radius: 8px; background: #fff; box-shadow: 0 10px 50px rgba(0,0,0,.6); cursor: default; }
 #abRoot .ab-zoom button { position: fixed; top: 16px; right: 20px; width: 44px; height: 44px; border-radius: 22px; border: 0; background: #fff; color: #111; font-size: 24px; font-weight: 700; cursor: pointer; line-height: 1; }
+#abRoot .ab-card th, #abRoot .ab-side th, #abRoot .ab-talk th, #abRoot table.ab-h th { position: static !important; top: auto !important; }
+#abRoot .ab-gate select, #abRoot .ab-gate input { padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); font: inherit; font-size: 13px; }
 #abRoot .ab-who { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; opacity: .7; margin-bottom: 2px; }
 #abRoot .ab-talk { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 14px; max-height: 520px; overflow-y: auto; overscroll-behavior: contain; }
 #abRoot .ab-end { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #e65100; border-radius: 9px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -947,7 +980,9 @@
             + (g.t === "pay" ? "Your order is placed as soon as a staff member has taken your payment." : "This one is made or bought specially, so a staff member sets the price.")
             + '<div class="ab-row"><label>Staff password<input id="abPw" type="password" autocomplete="off" spellcheck="false"></label><button class="ab-btn ab-main" data-ab="gate-unlock">Unlock</button></div>'
             + (g.bad ? '<div class="ab-sub" style="margin:8px 0 0;color:#c62828">That password is not right.</div>' : "") + "</div>";
-        if (g.t === "pay") return '<div class="ab-gate"><h4>Staff only: take payment</h4>This customer has no account. Take <b>' + money(g.total) + "</b> (including GST) for quote " + esc(g.number) + ' before the order is placed.<div class="ab-row"><button class="ab-btn ab-main" data-ab="gate-yes">Payment received</button><button class="ab-btn" data-ab="gate-no">Not paid</button></div></div>';
+        if (g.t === "pay") return '<div class="ab-gate"><h4>Staff only: take payment</h4>This customer has no account. Take <b>' + money(g.total) + "</b> (including GST) for quote " + esc(g.number) + ' before the order is placed.<div class="ab-row"><label>Your Wiise user ID (the order is assigned to you)'
+            + (USERS && USERS.length ? '<select id="abStaffUser"><option value="">Choose…</option>' + USERS.map(u => '<option value="' + escA(u) + '">' + esc(u) + "</option>").join("") + "</select>" : '<input id="abStaffUser" placeholder="' + (USERS ? "Type your Wiise user ID" : "Reading the user list…") + '" style="text-transform:uppercase">')
+            + '</label><button class="ab-btn ab-main" data-ab="gate-yes">Payment received</button><button class="ab-btn" data-ab="gate-no">Not paid</button></div><div class="ab-sub" style="margin:8px 0 0" id="abPayMsg"></div></div>';
         if (g.t === "price") {
             const sp = SPECIAL[g.kind];
             return '<div class="ab-gate"><h4>Staff only: price this ' + esc(g.kind) + " item (" + esc(sp.name) + ")</h4><b>" + esc(g.desc) + "</b>" + (g.desc2 ? " · " + esc(g.desc2) : "") + "<br>Quantity " + g.qty + " " + esc(g.unit.toLowerCase()) + (sp.one ? " (the count is in the description, so the price is for the lot)" : " (price per " + esc(g.unit.toLowerCase()) + ")")
@@ -957,15 +992,15 @@
         return "";
     }
 
+    const detRows = d => [["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Reference / PO", d.reference], ["Job", d.job_name], ["Date wanted", d.delivery_date], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + d.delivery_address : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
     function drawSide() {
         const el = $("abSide"); if (!el) return;
-        const qt = S.quote, d = S.details;
-        const det = [["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Reference / PO", d.reference], ["Job", d.job_name], ["Date wanted", d.delivery_date], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + d.delivery_address : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
+        const qt = S.quote, d = S.details, det = detRows(d);
         el.innerHTML = "<h3>" + (S.order ? "Sales order " + esc(S.order.number) + (demo() ? "" : wiiseDocLinkHtml("Sales Order", S.order.number)) + ' <span class="ab-chip ab-g">PLACED</span>' : qt ? "Quote " + esc(qt.number) + (demo() ? "" : wiiseDocLinkHtml("Sales Quote", qt.number)) : "Quote") + "</h3>"
             + '<div class="ab-sub">' + (S.order ? "Made from quote " + esc(qt.number) + "." : qt ? "Live in Wiise. Prices and discounts are Wiise's own for this customer." : "Starts in Wiise when the first item or price is asked for.") + "</div>"
             + quoteTable(qt ? quoteOut() : null)
             + (det.length ? '<div class="ab-staff"><b>Customer details</b>' + det.map(x => "<div>" + esc(x[0]) + ": " + esc(x[1]) + "</div>").join("") + "</div>" : "")
-            + (S.staff.length ? '<div class="ab-staff"><b>For staff: what happened in Wiise</b>' + S.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "");
+            + (S.staff.length ? '<div class="ab-staff"><b>For staff: steps and what happened in Wiise</b>' + S.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "");
     }
 
     function draw() {
@@ -997,7 +1032,7 @@
         }
         const log = $("abLog");
         const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-        const keep = {}; ["abCostIn", "abSellIn", "abPw"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
+        const keep = {}; ["abCostIn", "abSellIn", "abPw", "abStaffUser"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
         log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : "");
         Object.keys(keep).forEach(id => { if ($(id)) $(id).value = keep[id]; });
         if (near || S.gate) log.scrollTop = log.scrollHeight;
@@ -1022,11 +1057,13 @@
             + (all.length ? '<table class="ab-h"><thead><tr><th>When</th><th>Customer</th><th>Quote</th><th>Order</th><th class="ab-r">Total incl. GST</th><th class="ab-r">Messages</th><th class="ab-r">AI calls</th><th class="ab-r">AI cost</th></tr></thead><tbody>'
                 + all.map(r => '<tr class="ab-hr" data-ab="hist-row" data-id="' + escA(r.id) + '"><td>' + esc(when(r.at)) + "</td><td><b>" + esc(r.custNo) + "</b> · " + esc(r.custName) + (r.cash ? ' <span class="ab-chip ab-a">NO ACCOUNT</span>' : "") + "</td><td>" + esc(r.quote) + (r.quote && !/DEMO/.test(r.quote) ? wiiseDocLinkHtml("Sales Quote", r.quote) : "") + "</td><td>" + (r.order ? esc(r.order) + (/DEMO/.test(r.order) ? "" : wiiseDocLinkHtml("Sales Order", r.order)) + ' <span class="ab-chip ab-g">PLACED</span>' : "") + '</td><td class="ab-r">' + (r.total ? money(r.total) : "") + '</td><td class="ab-r">' + (r.said || 0) + '</td><td class="ab-r">' + (r.calls || "") + '</td><td class="ab-r">US$' + num(r.usd).toFixed(2) + (r.key === "test" ? ' <span class="ab-chip ab-a">TEST KEY</span>' : "") + "</td></tr>"
                     + (HV.open[r.id] ? '<tr><td colspan="8" class="ab-open"><div class="ab-talk">' + (r.log && r.log.length ? r.log.map(histEntry).join("") : '<div class="ab-note">' + (r.trimmed ? "The conversation text was dropped to make room; the row and its cost are kept." : "No conversation text.") + "</div>")
-                        + (r.staff && r.staff.length ? '<div class="ab-staff"><b>What happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
+                        + (r.details && detRows(r.details).length ? '<div class="ab-staff"><b>Customer details</b>' + detRows(r.details).map(x => "<div>" + esc(x[0]) + ": " + esc(x[1]) + "</div>").join("") + "</div>" : "")
+                        + (r.staff && r.staff.length ? '<div class="ab-staff"><b>Steps: buttons pressed and what happened in Wiise</b>' + r.staff.map(n => "<div>" + esc(n.at) + " · " + esc(n.text) + "</div>").join("") + "</div>" : "") + "</div></td></tr>" : "")).join("")
                 + "</tbody></table>" : '<div class="ab-sub" style="margin:0">' + (HIST.state === "loading" ? "Reading the history from SharePoint…" : "No chats yet. Every chat is listed here with what it cost.") + "</div>") + "</div>";
     }
     function histExport() {
         const rows = histLoad().map(r => ({ When: when(r.at), "Customer No.": r.custNo, Customer: r.custName, "No account": r.cash ? "Yes" : "", Quote: r.quote, Order: r.order, "Total incl. GST": r.total || "", Messages: r.said || 0, "AI calls": r.calls || 0, "AI cost US$": num(r.usd), Key: r.key === "test" ? "Test key" : "Relay", By: r.by,
+            "Customer details": r.details ? detRows(r.details).map(x => x[0] + ": " + x[1]).join("\n") : "", "Assigned to": r.assignedTo || "", Steps: (r.staff || []).map(n => n.at + " " + n.text).join("\n").slice(0, 32000),
             Conversation: (r.log || []).map(e => e.t === "me" ? "CUSTOMER: " + e.text : e.t === "bot" ? "BOT: " + e.text : e.t === "quote" ? "[quote " + e.q.quote_number + " shown, " + money(e.q.total_inc_gst) + " incl. GST]" : "[" + (e.text || "") + "]").join("\n").slice(0, 32000) }));
         if (typeof downloadXLSX === "function") downloadXLSX(rows, "AI Bot history", "AI Bot history " + K().today());
     }
@@ -1088,8 +1125,16 @@
         if (a === "send") { const inp = $("abInput"), v = inp.value; inp.value = ""; send(v); }
         else if (a === "pick") startChat(b.dataset.no, b.dataset.no === K().NO_ACCOUNT_CUSTOMER);
         else if (a === "cash") startChat(K().NO_ACCOUNT_CUSTOMER, true);
-        else if (a === "gate-unlock") { const g = S.gate, v = $("abPw") ? $("abPw").value : ""; if (!g) return; staffPwOk(v).then(ok => { if (S.gate !== g) return; g.open = ok; g.bad = !ok; draw(); const f = $(ok ? "abCostIn" : "abPw"); if (f) { if (!ok) f.value = ""; f.focus(); } }); }
-        else if (a === "gate-yes") { if (S.gate && S.gate.t !== "approve" && !S.gate.open) return; closeGate(true); }
+        else if (a === "gate-unlock") { const g = S.gate, v = $("abPw") ? $("abPw").value : ""; if (!g) return; staffPwOk(v).then(ok => { if (S.gate !== g) return; g.open = ok; g.bad = !ok; staffNote(ok ? "Staff password accepted (" + (g.t === "pay" ? "take payment" : "price a special item") + ")." : "A wrong staff password was typed."); if (ok && g.t === "pay") wiiseUsers().then(() => { if (S.gate === g) draw(); }); draw(); const f = $(ok ? "abCostIn" : "abPw"); if (f) { if (!ok) f.value = ""; f.focus(); } }); }
+        else if (a === "gate-yes") {
+            const g = S.gate; if (!g) return;
+            if (g.t !== "approve" && !g.open) return;
+            if (g.t === "pay") {
+                const u = String(($("abStaffUser") || {}).value || "").trim().toUpperCase(), msg = $("abPayMsg");
+                if (!u) { if (msg) { msg.textContent = "Choose your Wiise user ID first, so the order is assigned to you."; msg.style.color = "#c62828"; } return; }
+                closeGate({ user: u });
+            } else closeGate(true);
+        }
         else if (a === "it-add") { const q = Math.max(1, Math.round(num((b.parentNode.querySelector(".ab-qty") || {}).value) || 1)); send("Please add " + q + " x " + b.dataset.no + " to my order."); }
         else if (a === "it-info") send("Tell me more about " + b.dataset.no + ": what it is, its sizes and what it suits.");
         else if (a === "it-see") { const pg = CAT && (CAT.byCode[b.dataset.no] || [])[0]; if (pg) { say({ t: "pic", id: pg.id, printed: pg.printed, section: pg.section }); zoom(pg.id); } }
