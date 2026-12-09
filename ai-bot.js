@@ -102,6 +102,10 @@
     const NEED = [["fulfilment", "pick up or delivery"], ["delivery_date", "the pick-up or delivery date"], ["reference", "their reference / purchase order number"], ["contact_name", "contact name"], ["email", "email"]];
     const missingDetails = () => NEED.filter(x => !S.details[x[0]]).map(x => x[1]).concat(S.details.fulfilment === "delivery" && !S.details.delivery_address ? ["the delivery address"] : []);
 
+    // The order details as the AI is told them. The AI's instructions must stay word for word the same for a whole chat
+    // (the AI service rejects a chat whose earlier text changed), so later changes are sent as a note with the next message.
+    const detailsLine = () => { const d = Object.assign({}, S.details); delete d.ship_default; const miss = missingDetails(); return (Object.keys(d).length ? JSON.stringify(d) : "Nothing yet.") + (miss.length ? " Still missing before an order can be placed: " + miss.join(", ") + "." : " Everything needed for an order is on record."); };
+
     const K = () => window.orderInbox.kit;
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -649,6 +653,16 @@
                     const own = (S.shipTos || []).find(a => !a.code && a.address && String(i.delivery_address).indexOf(a.address) >= 0);
                     if (own && !code) S.details.ship_default = true; else delete S.details.ship_default;
                 }
+                S.told = detailsLine();                   // the AI reads the new record in this result
+                // What the customer typed goes into the form on the screen: closed when nothing is missing, otherwise filled in so far.
+                if (S.form) {
+                    if (!missingDetails().length) { S.form = null; staffNote("The customer typed the order details in the chat; the form was not needed."); }
+                    else {
+                        if (S.details.fulfilment === "pickup" || S.details.fulfilment === "delivery") S.form.how = S.details.fulfilment;
+                        if (S.details.delivery_address) { const pick = (S.shipTos || []).find(a => S.details.ship_to_code ? a.code === S.details.ship_to_code : S.details.ship_default && !a.code); S.form.addr = pick ? String(pick.n) : "other"; }
+                        S.form.msg = "";
+                    }
+                }
                 return { recorded: S.details, still_needed_before_ordering: missingDetails() };
             },
         },
@@ -749,11 +763,11 @@
             "When no stock item fits, the product may be made to order or specially bought: use add_special_line (read its rules). Collect every detail first (sizes, material, quantity). A staff member prices it on the spot. If the customer only needs something a stock item nearly matches, show them the stock item as the quicker option.",
             "",
             "ORDER DETAILS ON RECORD",
-            (function () { const d = Object.assign({}, S.details); delete d.ship_default; const miss = missingDetails(); return (Object.keys(d).length ? JSON.stringify(d) : "Nothing yet.") + (miss.length ? " Still missing before an order can be placed: " + miss.join(", ") + "." : " Everything needed for an order is on record."); })(),
-            "The customer is shown a form on the screen at the start of the chat and normally fills all of this in there in one go; what they entered is listed above. Never ask again for anything on record; use it. If they change something in the chat, record it with set_details.",
+            detailsLine(),
+            "The customer is shown a form on the screen at the start of the chat and normally fills all of this in there in one go; what was on record when the chat started is listed above. When the record changes later without you (the customer fills in the form on the screen), the next customer message starts with a note in square brackets from the screen giving the full record as it stands; the latest note or set_details result is the record. Never ask again for anything on record; use it. If they change something in the chat, record it with set_details.",
             "",
             "ORDER DETAILS FIRST",
-            "If details are still missing (the customer skipped the form), take them before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
+            "If the customer types their details in the chat instead of using the form, that is fine: record everything they typed with set_details straight away (the form on the screen fills itself in from it and closes once nothing is missing), then ask only for what is still missing. If details are still missing (the customer skipped the form), take them before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
             "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. A typed address is recorded in parts: street in delivery_address, then delivery_suburb, delivery_state, delivery_postcode. Then the day they want it, and who to contact on site if it is not them.",
             "b) Their reference, purchase order number or external document number (it goes on the order as the External Document No.). If they have none, ask for a job name and use it as the reference.",
             "c) Contact name, email address and phone number.",
@@ -781,6 +795,8 @@
         const k = K(), Anthropic = await k.sdk();
         const client = await k.aiClient(Anthropic, "bot", BOT_RELAY), onTest = k.aiMode("bot") === "test";
         if (onTest) S.testKey = true;
+        // Written once per chat and sent unchanged on every call: a changed instruction makes the AI service reject the chat.
+        if (!S.sys) { S.sys = systemPrompt(); S.told = detailsLine(); }
         let res;
         try {
             res = await client.beta.messages.create({
@@ -791,7 +807,7 @@
                 fallbacks: "default",
                 output_config: { effort: "medium" },
                 cache_control: { type: "ephemeral" },      // the growing chat is re-read from cache, not paid in full each turn
-                system: systemPrompt(),
+                system: S.sys,
                 tools: TOOL_DEFS,
                 messages: S.msgs,
             });
@@ -868,7 +884,11 @@
         const mine = S;                                   // "Start again" swaps S; a late answer must not land in the new chat
         S.busy = true; S.choices = null;
         say({ t: "me", text: text });
-        S.msgs.push({ role: "user", content: text });
+        // Details that changed on the screen since the AI was last told (the form) go in front of this message, and stay there.
+        if (S.sys && detailsLine() !== S.told) {
+            S.told = detailsLine();
+            S.msgs.push({ role: "user", content: [{ type: "text", text: "[Note from the screen, not typed by the customer: the order details on record are now " + S.told + "]" }, { type: "text", text: text }] });
+        } else S.msgs.push({ role: "user", content: text });
         try { await runTurn(mine); }
         catch (e) { if (mine === S) say({ t: "note", text: String((e && e.message) || e) }); else mine.log.push({ t: "note", text: String((e && e.message) || e) }); }
         histKeep(mine);
@@ -902,7 +922,7 @@
         const last = S.msgs[S.msgs.length - 1], id = "demo" + Date.now();
         const use = (name, input) => ({ content: [{ type: "tool_use", id: id, name: name, input: input }], stop_reason: "tool_use" });
         const talk = text => ({ content: [{ type: "text", text: text }], stop_reason: "end_turn" });
-        if (Array.isArray(last.content)) {
+        if (Array.isArray(last.content) && last.content[0].type === "tool_result") {
             const prev = S.msgs[S.msgs.length - 2].content.find(b => b.type === "tool_use"), out = JSON.parse(last.content[0].content);
             if (out.error) return talk("(demo) That did not work: " + out.error);
             if (prev.name === "search_items") return out.items.length ? use("show_items", { item_numbers: out.items.slice(0, 3).map(x => x.item_number) }) : talk("(demo) I could not find that. Is it a made-to-order piece?");
@@ -915,7 +935,7 @@
             if (prev.name === "send_documents") return talk("(demo) Order " + S.order.number + " is placed and the paperwork step has run. Is there anything else I can help you with?");
             return talk("(demo) Done.");
         }
-        const t = String(last.content);
+        const t = Array.isArray(last.content) ? last.content[last.content.length - 1].text : String(last.content);
         let m;
         if ((m = /add\s+(\d+)\s*(?:x|of|off)?\s*([A-Za-z0-9-]{3,})/i.exec(t))) return use("add_line", { item_number: m[2].toUpperCase(), quantity: +m[1] });
         if (/cushion|made to order|special/i.test(t)) return use("add_special_line", { kind: "SM", description: "2 off 345x345x125 C/Box", description_2: "Galv", quantity: 1, unit: "EACH" });
@@ -1080,11 +1100,13 @@
     // The order details form shown at the start of a chat: everything in one go, no AI needed.
     function formHtml() {
         const f = S.form, cash = S.cust.cash, today = K().today();
-        const fld = (id, label, attrs, wide) => '<label' + (wide ? ' class="ab-wide"' : "") + ">" + label + '<input id="abF_' + id + '" ' + (attrs || "") + "></label>";
+        // A field the customer already gave in the chat arrives filled in.
+        const PRE = { date: "delivery_date", line1: "delivery_address", line2: "delivery_address_2", suburb: "delivery_suburb", state: "delivery_state", postcode: "delivery_postcode", sitec: "site_contact", sitep: "site_phone", ref: "reference", job: "job_name", company: "company_name", name: "contact_name", email: "email", phone: "phone", notes: "notes" };
+        const fld = (id, label, attrs, wide) => { const pv = S.details[PRE[id]]; if (pv) attrs = String(attrs || "").replace(/value="[^"]*"/, "") + ' value="' + escA(pv) + '"'; return '<label' + (wide ? ' class="ab-wide"' : "") + ">" + label + '<input id="abF_' + id + '" ' + (attrs || "") + "></label>"; };
         const saved = (S.shipTos || []);
         let h = '<div class="ab-card ab-form" id="abForm"><h4>Your order details</h4><div class="ab-sub" style="margin:0 0 10px">Fill these in once and the order is ready as soon as the items are picked.</div>'
             + '<div class="ab-row" style="margin-top:0"><button class="ab-btn ab-pick' + (f.how === "pickup" ? " ab-on" : "") + '" data-ab="f-how" data-v="pickup">Pick up</button><button class="ab-btn ab-pick' + (f.how === "delivery" ? " ab-on" : "") + '" data-ab="f-how" data-v="delivery">Delivery</button></div>';
-        if (f.how === "pickup") h += '<div class="ab-grid"><label>Pick up from<select id="abF_branch">' + Object.keys(LOCS || {}).sort().map(c => '<option value="' + escA(c) + '"' + (c === BRANCH ? " selected" : "") + ">" + esc(c + (LOCS[c] ? " · " + LOCS[c] : "")) + (c === BRANCH ? " (this branch)" : "") + "</option>").join("") + "</select></label>" + fld("date", "Pick-up date", 'type="date" min="' + today + '"') + "</div>";
+        if (f.how === "pickup") h += '<div class="ab-grid"><label>Pick up from<select id="abF_branch">' + Object.keys(LOCS || {}).sort().map(c => '<option value="' + escA(c) + '"' + (c === (S.details.pickup_branch || BRANCH) ? " selected" : "") + ">" + esc(c + (LOCS[c] ? " · " + LOCS[c] : "")) + (c === BRANCH ? " (this branch)" : "") + "</option>").join("") + "</select></label>" + fld("date", "Pick-up date", 'type="date" min="' + today + '"') + "</div>";
         if (f.how === "delivery") {
             const typed = !saved.length || f.addr === "other";
             h += '<div class="ab-grid">' + (saved.length ? '<label class="ab-wide">Deliver to<select id="abF_addr" data-f="addr"><option value="">Choose a saved address…</option>' + saved.map(a => '<option value="' + a.n + '"' + (String(f.addr) === String(a.n) ? " selected" : "") + ">" + esc(a.n + ". " + (a.name ? a.name + ", " : "") + a.address) + "</option>").join("") + '<option value="other"' + (f.addr === "other" ? " selected" : "") + ">Another address (type it)</option></select></label>" : "")
