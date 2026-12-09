@@ -1848,7 +1848,7 @@
         { id: "email", label: "Email", cols: [["ts", "Read", 8], ["status", "Status", 8.5], ["by", "User", 5], ["subject", "Email", 19]], keep: ["ts", "status"] },
         { id: "order", label: "Order", cols: [["so", "Sales order", 8.5], ["ext", "Ext. Doc. No.", 8], ["cust", "Customer", 14], ["lines", "Lines", 4, 1], ["date", "Delivery", 6]], keep: ["so", "cust"] },
         { id: "docs", label: "Documents", cols: [["confirm", "Confirmation", 8], ["pick", "Pick instructions", 9.5], ["work", "Work order", 7]], keep: ["docs"], extra: [["docs", "Sent", 6]] },
-        { id: "ai", label: "AI", cols: [["usd", "Cost", 5, 1], ["reads", "Reads", 4, 1]], keep: ["usd"] },
+        { id: "ai", label: "AI", cols: [["usd", "Cost", 10, 1], ["reads", "Reads", 4, 1]], keep: ["usd"] },
     ];
     const HIST_GSTORE = "bcstOrderInboxHistGroups";
     let histGroupsOpen = { email: false, order: false, docs: false, ai: false };      // always folded when the page opens (Faik, 2026-12-09)
@@ -1912,7 +1912,7 @@
                 date: () => "<td>" + esc(r.date ? yy(dmy(r.date)) : "") + "</td>",
                 confirm: () => '<td class="oi-dc">' + docButtons(r, true, "confirm") + "</td>", pick: () => '<td class="oi-dc">' + docButtons(r, true, "pick") + "</td>", work: () => '<td class="oi-dc">' + docButtons(r, true, "work") + "</td>",
                 docs: () => "<td" + tip(stt === "created" ? DOC_LIST.map(d => d[2] + ": " + ((docState(r, d[0]) || {}).state || "not sent")).join(" · ") : "") + ">" + (stt === "created" ? docsSent(r) + " of 3" : "") + "</td>",
-                usd: () => '<td class="num">' + money(r.usd) + (r.testKey ? ' <span style="background:#e65100;color:#fff;border-radius:8px;padding:1px 6px;font-size:10px;font-weight:700;" title="Read with your own test key, not the relay">TEST KEY</span>' : "") + "</td>",
+                usd: () => '<td class="num">' + money(r.usd) + (r.testKey ? ' <span style="background:#e65100;color:#fff;border-radius:8px;padding:1px 6px;font-size:10px;font-weight:700;white-space:nowrap;" title="Read with your own test key, not the relay">TEST KEY</span>' : "") + "</td>",
                 reads: () => '<td class="num">' + (r.reads || 1) + "</td>",
             };
             return '<tr data-act="hist" data-ts="' + escA(key) + '" class="' + (open ? "on" : "") + '" title="' + (open ? "Click to close the details" : "Click to open the details") + '">' + cols.map(c => cell[c.k]()).join("") + "</tr>"
