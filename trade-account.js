@@ -23,11 +23,13 @@
      quote behind an invoice        salesInvoiceHeader (Quote_No)
      who RAISED an order, and when  Wiise Change Log, first line of the order
                                     (the log starts 26 Oct 2026; nothing earlier)
-     which payment paid which       Detailed Cust. Ledg. Entries (page 573) IF it
-     invoice                        is published as a web service: exact. Until
-                                    then: worked out from the settlement date,
-                                    the order number typed on the payment and
-                                    the amount, and always labelled "likely".
+     which payment paid which       Detailed_Cust_Ledg_Entries (page 573, published
+     invoice                        by Faik 2026-12-09): the Application lines, exact.
+                                    Checked that day: all 911 applied entries add up
+                                    to the cent. If the service is ever missing, the
+                                    tab falls back to settlement date + the order
+                                    number typed on the payment + amount, labelled
+                                    "likely".
 
    The rules live in build(), a plain function of the rows (no page, no
    Wiise), so the test rig can run it on its own.
@@ -189,7 +191,8 @@
                     for (const p of openInv) { if (!claimed.has(p.id)) claimed.set(p.id, []); claimed.get(p.id).push(c); }
                 } else if (r.invoices.length) {
                     say(c, "settled", "Names " + ref.no + ", but invoice " + r.invoices.map(p => p.no).join(", ") + " is already closed"
-                        + (r.invoices[0].closedAt ? " (settled " + fmtDate(r.invoices[0].closedAt) + ")" : "") + ". Possible double payment, or that invoice was closed with a different payment.", r.invoices.map(p => p.id));
+                        + (r.invoices[0].closedAt ? " (settled " + fmtDate(r.invoices[0].closedAt) + (exact && r.invoices[0].links.length ? " with " + r.invoices[0].links.map(l => (byId.get(l.id) || {}).no).filter(Boolean).join(", ") : "") + ")" : "")
+                        + ". Possible double payment, or that invoice was closed with a different payment.", r.invoices.map(p => p.id));
                 } else if (r.order && orders.get(r.order).open) {
                     const o = orders.get(r.order), d = o.total != null && !isNaN(o.total) ? cents(o.total) + cents(c.rem) : null;
                     say(c, "prepaid", "Names " + ref.no + (ref.kind === "SQ" ? " (now order " + o.no + ")" : "") + ": the order is still open in Wiise, " + (o.shipped ? "fully shipped but not invoiced" : o.shipments.length ? "part shipped" : "not shipped yet")
@@ -224,7 +227,7 @@
                 say(p, "unapplied", cs.map(c => (c.type === "Credit Memo" ? "Credit note " : "Payment ") + c.no + " (" + fmtDate(c.date) + ", " + money(-c.rem) + ")").join(" and ") + " names this invoice or its order"
                     + " but is not applied. " + (diff === 0 ? "Same amount: applying clears it." : diff > 0 ? "Still " + money(diff / 100) + " short after applying." : money(-diff / 100) + " would be left over after applying."), cs.map(c => c.id));
             } else if (p.type === "Refund") say(p, "refund", "Refund to the customer that is not applied to the payment or credit note it pays back.");
-            else if (cents(p.rem) < cents(p.amt)) say(p, "part", money(p.amt - p.rem) + " of " + money(p.amt) + " has been applied; " + money(p.rem) + " is still owing and nothing open on the account names it.");
+            else if (cents(p.rem) < cents(p.amt)) say(p, "part", money(p.amt - p.rem) + " of " + money(p.amt) + " has been applied" + (exact && p.links.length ? " (" + p.links.map(l => (byId.get(l.id) || {}).no).filter(Boolean).join(", ") + ")" : "") + "; " + money(p.rem) + " is still owing and nothing open on the account names it.");
             else if (days <= NEW_DAYS) say(p, "fresh", days < 0 ? "Posting date is in the future (" + fmtDate(p.date) + ")." : "Invoiced " + (days === 0 ? "today" : days === 1 ? "yesterday" : days + " days ago") + ". The payment may not have reached the bank or been keyed yet.");
             else say(p, "nopay", "Nothing open on the account names this invoice" + (p.order ? ", order " + p.order : "") + (p.quote ? " or quote " + p.quote : "") + ", and nothing open has the same amount. " + days + " days since it was invoiced.");
         }
@@ -260,6 +263,15 @@
                 g.sort((a, b) => a[f.no] - b[f.no]);
                 const pos = g.filter(r => Number(r[f.amt]) > 0), neg = g.filter(r => Number(r[f.amt]) < 0);
                 const one = list => new Set(list.map(r => r[f.cle])).size === 1;
+                // The applying document itself (its number is on every line of the application) is the hub:
+                // each line on the other side is what it was applied to. Lines on its own side that sit on
+                // another entry are cent-rounding adjustments and tie to nothing.
+                const hubRow = f.doc ? g.find(r => { const x = byId.get(r[f.cle]); return x && x.no === String(r[f.doc]); }) : null;
+                if (hubRow && pos.length && neg.length) {
+                    const hs = Math.sign(Number(hubRow[f.amt]));
+                    for (const r of g) if (Math.sign(Number(r[f.amt])) === -hs && r[f.cle] !== hubRow[f.cle]) pairs.push([r[f.cle], hubRow[f.cle], Math.abs(Number(r[f.amt]) || 0), isoDay(r[f.date])]);
+                    continue;
+                }
                 if (pos.length && neg.length && (one(pos) || one(neg))) {
                     // one entry on one side, applied to each entry on the other
                     const hub = one(neg) ? neg[0][f.cle] : pos[0][f.cle], spokes = one(neg) ? pos : neg;
