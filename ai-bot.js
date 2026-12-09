@@ -75,6 +75,27 @@
         } catch (e) {}
         return USERS || [];
     }
+    // The customer's delivery addresses saved in Wiise: the account's own address first, then its Ship-to Addresses.
+    // Read once per chat. Never for the no-account (cash sale) customer, whose "addresses" belong to nobody.
+    async function savedAddresses() {
+        if (S.shipTos) return S.shipTos;
+        if (S.cust.cash) return (S.shipTos = []);
+        const join = a => a.map(x => String(x || "").trim()).filter(Boolean).join(", ");
+        const out = [];
+        if (demo()) {
+            out.push({ code: "", name: S.cust.name, address: "12 Demo Street, Northside VIC 3000", contact: "" }, { code: "SITE1", name: "Demo Site Office", address: "88 Sample Road, Westfield VIC 3011", contact: "Sam" });
+        } else {
+            const k = K();
+            try {
+                const c = (await k.getAll((await k.apiBase()) + "/customers?$filter=" + encodeURIComponent("number eq '" + k.q(S.cust.no) + "'") + "&$select=number,displayName,addressLine1,addressLine2,city,state,postalCode"))[0];
+                if (c && (c.addressLine1 || c.city)) out.push({ code: "", name: c.displayName || S.cust.name, address: join([c.addressLine1, c.addressLine2, join([c.city, c.state, c.postalCode].filter(Boolean)).replace(/, /g, " ")]), contact: "" });
+            } catch (e) { console.warn("[AI Bot] account address:", e.message || e); }
+            const rows = await k.getAll(k.odBase() + "/ShipToAddresses?$filter=" + encodeURIComponent("Customer_No eq '" + k.q(S.cust.no) + "'"));
+            rows.forEach(r => { if (r.Code && (r.Address || r.City)) out.push({ code: String(r.Code), name: r.Name || "", address: join([r.Address, r.Address_2, [r.City, r.County, r.Post_Code].filter(Boolean).join(" ")]), contact: join([r.Contact, r.Phone_No]) }); });
+        }
+        out.slice(0, 12).forEach((a, i) => { a.n = i + 1; });
+        return (S.shipTos = out.slice(0, 12));
+    }
     // What must be known before an order can be placed.
     const NEED = [["fulfilment", "pick up or delivery"], ["delivery_date", "the pick-up or delivery date"], ["reference", "their reference / purchase order number"], ["contact_name", "contact name"], ["email", "email"]];
     const missingDetails = () => NEED.filter(x => !S.details[x[0]]).map(x => x[1]).concat(S.details.fulfilment === "delivery" && !S.details.delivery_address ? ["the delivery address"] : []);
@@ -224,6 +245,15 @@
             } catch (e) { why = String((e && e.message) || e); }
             staffNote(ok ? "Order " + so.number + " assigned to " + S.assignTo + " in Wiise." : "Assigned User ID " + S.assignTo + " could not be set on " + so.number + " (" + why.slice(0, 160) + "). Set it in Wiise.");
         }
+        // A saved Ship-to Address the customer chose: Wiise fills the delivery address from its code. Never a reason to lose the order.
+        if (d.fulfilment === "delivery" && d.ship_to_code) {
+            let ok = false, why = "";
+            try {
+                const rs = await fetch(k.odBase() + "/salesDocuments(" + so.id + ")", { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify({ shipToCode: d.ship_to_code }) });
+                ok = rs.ok; if (!ok) why = k.errText(rs.status, await rs.text());
+            } catch (e) { why = String((e && e.message) || e); }
+            staffNote(ok ? "Ship-to Address " + d.ship_to_code + " set on " + so.number + "." : "Ship-to Address " + d.ship_to_code + " could not be set on " + so.number + " (" + why.slice(0, 160) + "). Set it in Wiise; the address is in the Work Description.");
+        } else if (d.fulfilment === "delivery" && d.delivery_address) staffNote("Delivery address for " + so.number + " is in the Work Description (" + d.delivery_address + "); check the Ship-to on the order.");
         // The date the customer wants it. Never a reason to lose the order.
         if (d.delivery_date) {
             let ok = false, why = "";
@@ -402,7 +432,7 @@
             for (const n of names) await histWriteFile(H, n, { user: n.replace(/\.json$/i, ""), clearedAt: stamp, rows: [] });
         } catch (e) { HIST.state = "error"; HIST.why = "The history could not be cleared in SharePoint (" + histWhy(e) + ")."; drawHist(); }
     }
-    const slim = e => e.t === "items" ? { t: "note", text: "Items shown: " + e.cards.map(c => c.item_number).join(", ") } : e.t === "pic" ? { t: "note", text: "Product guide page " + (e.printed || e.id) + " shown" + (e.section ? " (" + e.section + ")" : "") } : e;
+    const slim = e => e.t === "addr" ? { t: "note", text: "Saved delivery addresses shown: " + e.list.map(a => a.n + ") " + a.address).join("; ") } : e.t === "items" ? { t: "note", text: "Items shown: " + e.cards.map(c => c.item_number).join(", ") } : e.t === "pic" ? { t: "note", text: "Product guide page " + (e.printed || e.id) + " shown" + (e.section ? " (" + e.section + ")" : "") } : e;
     function histPut(rec) {
         HIST.rows = histMerge(HIST.rows.filter(r => r.id !== rec.id), [rec], "");
         histSave(); drawHist();
@@ -586,13 +616,19 @@
         },
         set_details: {
             description: "Record what the customer tells you about themselves and the job. Call it whenever they give any of these; pass an empty string for anything not given. Needed before an order can be placed: fulfilment, delivery_date, reference, contact_name, email, and delivery_address when it is a delivery. reference becomes the order's External Document No. in Wiise.",
-            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: STR, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
+            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: STR, ship_to_code: { type: "string", description: "The ship_to_code of the saved address the customer chose from delivery_addresses, else empty (also empty for a typed address)." }, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
             say: () => "Noting the details…",
             run: async i => {
                 if (i.delivery_date && String(i.delivery_date).trim()) { const dd = String(i.delivery_date).trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || isNaN(new Date(dd))) throw new Error("delivery_date must be a real date written YYYY-MM-DD."); if (dd < K().today()) throw new Error("That date (" + dd + ") is in the past. Today is " + K().today() + ". Ask the customer again."); }
                 ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "pickup_branch", "delivery_address", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
                 if (S.details.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(S.details.email)) { const bad = S.details.email; delete S.details.email; throw new Error("'" + bad + "' is not a complete email address. Ask the customer to spell it again."); }
                 if (S.details.reference) S.details.reference = S.details.reference.slice(0, 35);
+                // A new delivery address replaces the saved-address choice; a code must be one Wiise gave us.
+                if (String(i.delivery_address || "").trim()) {
+                    const code = String(i.ship_to_code || "").trim();
+                    if (code && !(S.shipTos || []).some(a => a.code === code)) throw new Error("ship_to_code '" + code + "' is not one of this customer's saved addresses. Call delivery_addresses, or pass it empty for a typed address.");
+                    if (code) S.details.ship_to_code = code; else delete S.details.ship_to_code;
+                }
                 return { recorded: S.details, still_needed_before_ordering: missingDetails() };
             },
         },
@@ -642,6 +678,17 @@
                 return { documents: out, note: out.some(x => x.result !== "sent") ? "Not everything was sent. Do not tell the customer it was; say a team member will send the paperwork." : "All sent." };
             },
         },
+        delivery_addresses: {
+            description: "Read this customer's delivery addresses saved in Wiise and put them on the screen as numbered buttons (1, 2, 3...) with 'Another address' at the end, so the customer presses one instead of typing. Call it as soon as an account customer says they want delivery, before asking for an address. A press arrives as a customer message such as 'Deliver to address 2: ...'. Then call set_details with that address as delivery_address and its ship_to_code from this list. Returns an empty list for a customer without an account or with no saved address: then ask for the address in words.",
+            schema: obj({}),
+            say: () => "Looking up the saved addresses…",
+            run: async () => {
+                const list = await savedAddresses();
+                if (!list.length) return { saved_addresses: [], note: "None saved. Ask the customer to type the full delivery address." };
+                say({ t: "addr", list: list.map(a => ({ n: a.n, name: a.name, address: a.address })) });
+                return { shown_on_screen_as_buttons: true, saved_addresses: list.map(a => ({ number: a.n, ship_to_code: a.code, name: a.name, address: a.address, contact: a.contact || undefined })), note: "ship_to_code is empty for the account's own address; pass it as empty. Ask the customer to press one; do not list the addresses again in your message." };
+            },
+        },
         call_staff: {
             description: "Ask for a staff member: when the customer asks for a person, when something is outside what you can do (returns, credit, account changes, complaints, technical design), or when you are stuck. It shows a notice on this screen for the staff; nothing is sent anywhere else.",
             schema: obj({ reason: { type: "string", description: "One sentence a staff member can act on." } }),
@@ -683,7 +730,7 @@
             "",
             "ORDER DETAILS FIRST",
             "Take the order details at the very start of the chat, before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
-            "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: the full delivery address, the day they want it, and who to contact on site if it is not them.",
+            "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. Then the day they want it, and who to contact on site if it is not them.",
             "b) Their reference, purchase order number or external document number (it goes on the order as the External Document No.). If they have none, ask for a job name and use it as the reference.",
             "c) Contact name, email address and phone number.",
             "d) Job or site name, when it is not already the reference.",
@@ -839,6 +886,7 @@
             if (prev.name === "add_line" || prev.name === "add_special_line") return talk(out.added ? "(demo) Added: " + out.added.quantity + " × " + out.added.item_number + " at " + money(out.added.unit_price_ex_gst) + " each. Anything else, or shall I show the quote?" : "(demo) " + out.reason);
             if (prev.name === "show_quote") return talk("(demo) That is the quote: " + money(out.total_inc_gst) + " including GST. Say “yes” to order (I need your name and email first: say “details”).");
             if (prev.name === "set_details") return talk("(demo) Thanks, noted.");
+            if (prev.name === "delivery_addresses") return talk("(demo) Which address should we deliver to?");
             if (prev.name === "place_order") return out.placed ? use("send_documents", {}) : talk("(demo) " + out.reason);
             if (prev.name === "send_documents") return talk("(demo) Order " + S.order.number + " is placed and the paperwork step has run. Is there anything else I can help you with?");
             return talk("(demo) Done.");
@@ -847,6 +895,8 @@
         let m;
         if ((m = /add\s+(\d+)\s*(?:x|of|off)?\s*([A-Za-z0-9-]{3,})/i.exec(t))) return use("add_line", { item_number: m[2].toUpperCase(), quantity: +m[1] });
         if (/cushion|made to order|special/i.test(t)) return use("add_special_line", { kind: "SM", description: "2 off 345x345x125 C/Box", description_2: "Galv", quantity: 1, unit: "EACH" });
+        if (/^delivery$/i.test(t.trim())) return use("delivery_addresses", {});
+        if (/^Deliver to address/i.test(t)) return talk("(demo) Thanks, delivering there.");
         if (/detail/i.test(t)) return use("set_details", { contact_name: "Sam Demo", email: "sam@example.com", phone: "", reference: "PO 4471", job_name: "Demo job 12", delivery_date: K().today(), fulfilment: "pickup", pickup_branch: "", delivery_address: "", notes: "" });
         if (/quote|total/i.test(t)) return use("show_quote", {});
         if (/^(yes|ok|go ahead|place)/i.test(t)) return use("place_order", {});
@@ -936,6 +986,9 @@
 #abRoot .ab-zoom button { position: fixed; top: 16px; right: 20px; width: 44px; height: 44px; border-radius: 22px; border: 0; background: #fff; color: #111; font-size: 24px; font-weight: 700; cursor: pointer; line-height: 1; }
 #abRoot .ab-card th, #abRoot .ab-side th, #abRoot .ab-talk th, #abRoot table.ab-h th { position: static !important; top: auto !important; }
 #abRoot .ab-gate select, #abRoot .ab-gate input { padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(120,130,170,.6); font: inherit; font-size: 13px; }
+#abRoot .ab-addrs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+#abRoot .ab-btn.ab-addr { display: flex; gap: 10px; align-items: flex-start; text-align: left; font-weight: 400; padding: 9px 11px; line-height: 1.35; }
+#abRoot .ab-num { flex: none; width: 26px; height: 26px; border-radius: 13px; background: #1a237e; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 13px; }
 #abRoot .ab-choices { display: flex; gap: 8px; flex-wrap: wrap; align-self: flex-start; margin: -2px 0 4px; }
 #abRoot .ab-btn.ab-pick { border-radius: 18px; padding: 8px 16px; font-size: 13.5px; border-color: #1a237e; }
 #abRoot .ab-who { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; opacity: .7; margin-bottom: 2px; }
@@ -977,6 +1030,8 @@
             if (!u) catPicture(e.id);
             return '<div class="ab-card ab-pic"><h4>Product guide' + (e.printed ? ", page " + esc(e.printed) : "") + (e.section ? " · " + esc(e.section) : "") + "</h4>" + (u && u !== "wait" && u !== "failed" ? '<img src="' + escA(u) + '" data-ab="zoom" alt="Product guide page">' : '<div class="ab-sub">' + (u === "failed" ? "The page picture could not be loaded." : "Loading the page…") + "</div>") + "</div>";
         }
+        if (e.t === "addr") return '<div class="ab-card"><h4>Where should we deliver?</h4><div class="ab-addrs">' + e.list.map(a => '<button class="ab-btn ab-addr" data-ab="addr" data-say="' + escA("Deliver to address " + a.n + ": " + (a.name ? a.name + ", " : "") + a.address) + '"><span class="ab-num">' + a.n + "</span><span><b>" + esc(a.name) + "</b><br>" + esc(a.address) + "</span></button>").join("")
+            + '<button class="ab-btn ab-addr" data-ab="addr" data-say="Another address"><span class="ab-num">+</span><span><b>Another address</b><br>I will type it</span></button></div></div>';
         if (e.t === "quote") return '<div class="ab-card"><h4>Quote ' + esc(e.q.quote_number) + "</h4>" + quoteTable(e.q) + "</div>";
         return "";
     }
@@ -1156,6 +1211,7 @@
         else if (a === "it-see") { const pg = CAT && (CAT.byCode[b.dataset.no] || [])[0]; if (pg) { say({ t: "pic", id: pg.id, printed: pg.printed, section: pg.section }); zoom(pg.id); } }
         else if (a === "zoom-x") zoom(null);
         else if (a === "choice") send(b.textContent);
+        else if (a === "addr") send(b.dataset.say);
         else if (a === "gate-no") closeGate(null);
         else if (a === "gate-price") {
             const sell = K().nz($("abSellIn").value), cost = K().nz($("abCostIn").value), msg = $("abPriceMsg");
