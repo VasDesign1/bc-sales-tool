@@ -96,6 +96,8 @@
         out.slice(0, 12).forEach((a, i) => { a.n = i + 1; });
         return (S.shipTos = out.slice(0, 12));
     }
+    // The delivery address in one line (street, suburb state postcode).
+    const fullAddr = d => [d.delivery_address, d.delivery_address_2, [d.delivery_suburb, d.delivery_state, d.delivery_postcode].filter(Boolean).join(" ")].map(x => String(x || "").trim()).filter(Boolean).join(", ");
     // What must be known before an order can be placed.
     const NEED = [["fulfilment", "pick up or delivery"], ["delivery_date", "the pick-up or delivery date"], ["reference", "their reference / purchase order number"], ["contact_name", "contact name"], ["email", "email"]];
     const missingDetails = () => NEED.filter(x => !S.details[x[0]]).map(x => x[1]).concat(S.details.fulfilment === "delivery" && !S.details.delivery_address ? ["the delivery address"] : []);
@@ -110,7 +112,7 @@
     const r2 = n => Math.round(num(n) * 100) / 100;
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-    const fresh = () => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: "", cust: null, msgs: [], log: [], quote: null, order: null, details: {}, busy: false, status: "", usd: 0, calls: 0, gate: null, sent: null, ending: false, staff: [] });
+    const fresh = () => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: "", cust: null, msgs: [], log: [], quote: null, order: null, details: {}, busy: false, status: "", usd: 0, calls: 0, gate: null, sent: null, ending: false, staff: [], form: null, shipTos: null, choices: null });
     let S = fresh();
     let REF = null, LOCS = null, built = false, lineSeq = 0;
     let CAT = null, catLoading = null, USE = null;
@@ -253,7 +255,20 @@
                 ok = rs.ok; if (!ok) why = k.errText(rs.status, await rs.text());
             } catch (e) { why = String((e && e.message) || e); }
             staffNote(ok ? "Ship-to Address " + d.ship_to_code + " set on " + so.number + "." : "Ship-to Address " + d.ship_to_code + " could not be set on " + so.number + " (" + why.slice(0, 160) + "). Set it in Wiise; the address is in the Work Description.");
-        } else if (d.fulfilment === "delivery" && d.delivery_address) staffNote("Delivery address for " + so.number + " is in the Work Description (" + d.delivery_address + "); check the Ship-to on the order.");
+        } else if (d.fulfilment === "delivery" && d.delivery_address && !d.ship_default) {
+            // A typed address: the order's Ship-to becomes a Custom Address (Shipping and Billing).
+            const cut = (v, n) => String(v || "").trim().slice(0, n), ship = {};
+            const put = (key, v, n) => { v = cut(v, n); if (v) ship[key] = v; };
+            put("shipToName", d.company_name || S.cust.name, 100); put("shipToAddress", d.delivery_address, 100); put("shipToAddress2", d.delivery_address_2, 50);
+            put("shipToCity", d.delivery_suburb, 30); put("shipToCounty", d.delivery_state, 30); put("shipToPostCode", d.delivery_postcode, 20);
+            put("shipToContact", d.site_contact || d.contact_name, 100); put("shipToPhoneNo", d.site_phone || d.phone, 30);
+            let ok = false, why = "";
+            try {
+                const rs = await fetch(k.odBase() + "/salesDocuments(" + so.id + ")", { method: "PATCH", headers: await k.hdr({ "If-Match": "*" }), body: JSON.stringify(ship) });
+                ok = rs.ok; if (!ok) why = k.errText(rs.status, await rs.text());
+            } catch (e) { why = String((e && e.message) || e); }
+            staffNote(ok ? "Delivery address written on " + so.number + " as a custom Ship-to: " + fullAddr(d) + "." : "The delivery address could not be written on " + so.number + " (" + why.slice(0, 160) + "). Enter it under Shipping and Billing as a Custom Address: " + fullAddr(d) + ".");
+        }
         // The date the customer wants it. Never a reason to lose the order.
         if (d.delivery_date) {
             let ok = false, why = "";
@@ -278,10 +293,11 @@
     }
     function workText() {
         const d = S.details, out = [];
+        if (d.company_name) out.push("Company: " + d.company_name);
         if (d.contact_name) out.push("Contact: " + d.contact_name + (d.phone ? " " + d.phone : "") + (d.email ? " " + d.email : ""));
         if (d.reference) out.push("Customer reference / PO: " + d.reference);
         if (d.job_name) out.push("Job: " + d.job_name);
-        if (d.fulfilment) out.push((d.fulfilment === "pickup" ? "PICK UP" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "DELIVERY" + (d.delivery_address ? " to " + d.delivery_address : "")) + (d.delivery_date ? " on " + d.delivery_date : ""));
+        if (d.fulfilment) out.push((d.fulfilment === "pickup" ? "PICK UP" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "DELIVERY" + (d.delivery_address ? " to " + fullAddr(d) : "") + (d.site_contact || d.site_phone ? " (on site: " + [d.site_contact, d.site_phone].filter(Boolean).join(" ") + ")" : "")) + (d.delivery_date ? " on " + d.delivery_date : ""));
         if (d.notes) out.push(d.notes);
         if (S.assignTo) out.push("Payment taken by " + S.assignTo + ".");
         out.push("Order taken by the AI Bot chat.");
@@ -616,11 +632,12 @@
         },
         set_details: {
             description: "Record what the customer tells you about themselves and the job. Call it whenever they give any of these; pass an empty string for anything not given. Needed before an order can be placed: fulfilment, delivery_date, reference, contact_name, email, and delivery_address when it is a delivery. reference becomes the order's External Document No. in Wiise.",
-            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: STR, ship_to_code: { type: "string", description: "The ship_to_code of the saved address the customer chose from delivery_addresses, else empty (also empty for a typed address)." }, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
+            schema: obj({ contact_name: STR, email: STR, phone: STR, reference: { type: "string", description: "The customer's own reference, purchase order number or external document number, at most 35 characters. If they say they have none, use their job name." }, job_name: { type: "string", description: "Job or site name." }, delivery_date: { type: "string", description: "The day they want to pick up or have it delivered, as YYYY-MM-DD (work it out from today's date when they say 'tomorrow' or 'Friday'), else empty." }, fulfilment: { type: "string", enum: ["", "pickup", "delivery"] }, pickup_branch: { type: "string", description: "Branch code to collect from when it is not this branch, else empty." }, delivery_address: { type: "string", description: "Street address of the delivery (number and street; for a saved address, the whole saved address)." }, delivery_suburb: STR, delivery_state: STR, delivery_postcode: STR, site_contact: { type: "string", description: "Who to ask for at the delivery, if not the contact." }, site_phone: STR, company_name: STR, ship_to_code: { type: "string", description: "The ship_to_code of the saved address the customer chose from delivery_addresses, else empty (also empty for a typed address)." }, notes: { type: "string", description: "Anything the warehouse or workshop should know." } }),
             say: () => "Noting the details…",
             run: async i => {
                 if (i.delivery_date && String(i.delivery_date).trim()) { const dd = String(i.delivery_date).trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(dd) || isNaN(new Date(dd))) throw new Error("delivery_date must be a real date written YYYY-MM-DD."); if (dd < K().today()) throw new Error("That date (" + dd + ") is in the past. Today is " + K().today() + ". Ask the customer again."); }
-                ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "pickup_branch", "delivery_address", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
+                if (String(i.delivery_address || "").trim()) ["delivery_address_2", "delivery_suburb", "delivery_state", "delivery_postcode"].forEach(k => { delete S.details[k]; });      // a new address replaces every part of the old one
+                ["contact_name", "email", "phone", "reference", "job_name", "delivery_date", "fulfilment", "pickup_branch", "delivery_address", "delivery_suburb", "delivery_state", "delivery_postcode", "site_contact", "site_phone", "company_name", "notes"].forEach(k => { const v = String(i[k] == null ? "" : i[k]).trim(); if (v) S.details[k] = v; });
                 if (S.details.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(S.details.email)) { const bad = S.details.email; delete S.details.email; throw new Error("'" + bad + "' is not a complete email address. Ask the customer to spell it again."); }
                 if (S.details.reference) S.details.reference = S.details.reference.slice(0, 35);
                 // A new delivery address replaces the saved-address choice; a code must be one Wiise gave us.
@@ -628,6 +645,9 @@
                     const code = String(i.ship_to_code || "").trim();
                     if (code && !(S.shipTos || []).some(a => a.code === code)) throw new Error("ship_to_code '" + code + "' is not one of this customer's saved addresses. Call delivery_addresses, or pass it empty for a typed address.");
                     if (code) S.details.ship_to_code = code; else delete S.details.ship_to_code;
+                    // The account's own address needs nothing written: Wiise delivers there by default.
+                    const own = (S.shipTos || []).find(a => !a.code && a.address && String(i.delivery_address).indexOf(a.address) >= 0);
+                    if (own && !code) S.details.ship_default = true; else delete S.details.ship_default;
                 }
                 return { recorded: S.details, still_needed_before_ordering: missingDetails() };
             },
@@ -728,9 +748,13 @@
             "The quote lives in Wiise. add_line puts a stock item on it and returns the customer's real price. price_check gives a price without adding. change_quantity and remove_line edit it. show_quote puts the whole quote on their screen.",
             "When no stock item fits, the product may be made to order or specially bought: use add_special_line (read its rules). Collect every detail first (sizes, material, quantity). A staff member prices it on the spot. If the customer only needs something a stock item nearly matches, show them the stock item as the quicker option.",
             "",
+            "ORDER DETAILS ON RECORD",
+            (function () { const d = Object.assign({}, S.details); delete d.ship_default; const miss = missingDetails(); return (Object.keys(d).length ? JSON.stringify(d) : "Nothing yet.") + (miss.length ? " Still missing before an order can be placed: " + miss.join(", ") + "." : " Everything needed for an order is on record."); })(),
+            "The customer is shown a form on the screen at the start of the chat and normally fills all of this in there in one go; what they entered is listed above. Never ask again for anything on record; use it. If they change something in the chat, record it with set_details.",
+            "",
             "ORDER DETAILS FIRST",
-            "Take the order details at the very start of the chat, before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
-            "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. Then the day they want it, and who to contact on site if it is not them.",
+            "If details are still missing (the customer skipped the form), take them before choosing any items, so that everything is ready when the items are picked. Ask one or two short things at a time and record every answer with set_details as soon as it is given:",
+            "a) Pick up or delivery. Pick up: from this branch or another, and which day. Delivery: for a customer with an account, call delivery_addresses first so they can press one of their saved addresses (or 'Another address', then ask them to type it); for a customer without an account, ask for the full address. A typed address is recorded in parts: street in delivery_address, then delivery_suburb, delivery_state, delivery_postcode. Then the day they want it, and who to contact on site if it is not them.",
             "b) Their reference, purchase order number or external document number (it goes on the order as the External Document No.). If they have none, ask for a job name and use it as the reference.",
             "c) Contact name, email address and phone number.",
             "d) Job or site name, when it is not already the reference.",
@@ -992,6 +1016,12 @@
 #abRoot .ab-addrs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
 #abRoot .ab-btn.ab-addr { display: flex; gap: 10px; align-items: flex-start; text-align: left; font-weight: 400; padding: 9px 11px; line-height: 1.35; }
 #abRoot .ab-num { flex: none; width: 26px; height: 26px; border-radius: 13px; background: #1a237e; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+#abRoot .ab-form { align-self: stretch; }
+#abRoot .ab-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 12px; margin-top: 12px; }
+#abRoot .ab-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-weight: 600; opacity: .95; }
+#abRoot .ab-grid label.ab-wide { grid-column: 1 / -1; }
+#abRoot .ab-grid input, #abRoot .ab-grid select { padding: 8px 9px; border-radius: 7px; border: 1px solid rgba(120,130,170,.6); background: rgba(255,255,255,.75); color: #111; font: inherit; font-size: 13.5px; font-weight: 400; min-width: 0; }
+#abRoot .ab-btn.ab-pick.ab-on { background: #1a237e; color: #fff; }
 #abRoot .ab-choices { display: flex; gap: 8px; flex-wrap: wrap; align-self: flex-start; margin: -2px 0 4px; }
 #abRoot .ab-btn.ab-pick { border-radius: 18px; padding: 8px 16px; font-size: 13.5px; border-color: #1a237e; }
 #abRoot .ab-who { display: block; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; opacity: .7; margin-bottom: 2px; }
@@ -1008,6 +1038,7 @@
         root.addEventListener("click", onClick);
         window.addEventListener("bcst-ai-mode", () => draw());
         root.addEventListener("input", onInput);
+        root.addEventListener("change", e => { if (e.target.id === "abF_addr" && S.form) { S.form.addr = e.target.value; S.form.msg = ""; draw(); } });
         root.addEventListener("keydown", onKey);
         built = true;
     }
@@ -1046,6 +1077,57 @@
             + (inGuide ? '<button class="ab-btn ab-mini" data-ab="it-see" data-no="' + no + '">See it</button>' : "") + '<button class="ab-btn ab-mini" data-ab="it-info" data-no="' + no + '">More info</button></div>';
     }
 
+    // The order details form shown at the start of a chat: everything in one go, no AI needed.
+    function formHtml() {
+        const f = S.form, cash = S.cust.cash, today = K().today();
+        const fld = (id, label, attrs, wide) => '<label' + (wide ? ' class="ab-wide"' : "") + ">" + label + '<input id="abF_' + id + '" ' + (attrs || "") + "></label>";
+        const saved = (S.shipTos || []);
+        let h = '<div class="ab-card ab-form" id="abForm"><h4>Your order details</h4><div class="ab-sub" style="margin:0 0 10px">Fill these in once and the order is ready as soon as the items are picked.</div>'
+            + '<div class="ab-row" style="margin-top:0"><button class="ab-btn ab-pick' + (f.how === "pickup" ? " ab-on" : "") + '" data-ab="f-how" data-v="pickup">Pick up</button><button class="ab-btn ab-pick' + (f.how === "delivery" ? " ab-on" : "") + '" data-ab="f-how" data-v="delivery">Delivery</button></div>';
+        if (f.how === "pickup") h += '<div class="ab-grid"><label>Pick up from<select id="abF_branch">' + Object.keys(LOCS || {}).sort().map(c => '<option value="' + escA(c) + '"' + (c === BRANCH ? " selected" : "") + ">" + esc(c + (LOCS[c] ? " · " + LOCS[c] : "")) + (c === BRANCH ? " (this branch)" : "") + "</option>").join("") + "</select></label>" + fld("date", "Pick-up date", 'type="date" min="' + today + '"') + "</div>";
+        if (f.how === "delivery") {
+            const typed = !saved.length || f.addr === "other";
+            h += '<div class="ab-grid">' + (saved.length ? '<label class="ab-wide">Deliver to<select id="abF_addr" data-f="addr"><option value="">Choose a saved address…</option>' + saved.map(a => '<option value="' + a.n + '"' + (String(f.addr) === String(a.n) ? " selected" : "") + ">" + esc(a.n + ". " + (a.name ? a.name + ", " : "") + a.address) + "</option>").join("") + '<option value="other"' + (f.addr === "other" ? " selected" : "") + ">Another address (type it)</option></select></label>" : "")
+                + (typed ? fld("line1", "Street address", 'autocomplete="off"', 1) + fld("line2", "Unit, level or site name (optional)", 'autocomplete="off"', 1) + fld("suburb", "Suburb", "") + fld("state", "State", 'value="VIC" style="text-transform:uppercase"') + fld("postcode", "Postcode", 'inputmode="numeric" maxlength="4"') : "")
+                + fld("date", "Delivery date", 'type="date" min="' + today + '"') + fld("sitec", "Contact on site (optional)", "") + fld("sitep", "Site phone (optional)", 'inputmode="tel"') + "</div>";
+        }
+        if (f.how) h += '<div class="ab-grid">' + fld("ref", "Your reference / PO number", 'maxlength="35"') + fld("job", "Job or site name (optional)", "")
+            + fld("company", "Company name", cash ? "" : 'value="' + escA(S.cust.name) + '"') + fld("name", "Your name", 'autocomplete="off"') + fld("email", "Email", 'type="email" autocomplete="off"') + fld("phone", "Phone", 'inputmode="tel" autocomplete="off"')
+            + fld("notes", "Anything we should know (optional)", "", 1) + "</div>"
+            + '<div class="ab-row"><button class="ab-btn ab-main" data-ab="f-go">Continue to items</button><button class="ab-btn" data-ab="f-skip">Skip for now, I am only checking a price or stock</button></div>';
+        else h += '<div class="ab-row"><button class="ab-btn" data-ab="f-skip">Skip for now, I am only checking a price or stock</button></div>';
+        return h + '<div class="ab-sub" style="margin:8px 0 0;color:#c62828" id="abFMsg">' + esc(f.msg || "") + "</div></div>";
+    }
+    function formSubmit() {
+        const f = S.form, v = id => String(($("abF_" + id) || {}).value || "").trim(), d = {};
+        const bad = m => { f.msg = m; draw(); };
+        d.fulfilment = f.how;
+        d.delivery_date = v("date");
+        if (!d.delivery_date) return bad("Choose the " + (f.how === "pickup" ? "pick-up" : "delivery") + " date.");
+        if (d.delivery_date < K().today()) return bad("That date is in the past.");
+        if (f.how === "pickup") { const b = v("branch"); if (b && b !== BRANCH) d.pickup_branch = b; }
+        else {
+            const saved = S.shipTos || [], pick = saved.find(a => String(a.n) === String(f.addr));
+            if (pick) { d.delivery_address = (pick.name ? pick.name + ", " : "") + pick.address; if (pick.code) d.ship_to_code = pick.code; else d.ship_default = true; }
+            else {
+                if (saved.length && f.addr !== "other") return bad("Choose where to deliver.");
+                d.delivery_address = v("line1"); d.delivery_address_2 = v("line2"); d.delivery_suburb = v("suburb"); d.delivery_state = v("state").toUpperCase(); d.delivery_postcode = v("postcode");
+                if (!d.delivery_address || !d.delivery_suburb || !d.delivery_postcode) return bad("Enter the street address, suburb and postcode.");
+            }
+            d.site_contact = v("sitec"); d.site_phone = v("sitep");
+        }
+        d.reference = v("ref").slice(0, 35); d.job_name = v("job"); d.company_name = v("company"); d.contact_name = v("name"); d.email = v("email"); d.phone = v("phone"); d.notes = v("notes");
+        if (!d.reference) return bad("Enter your reference or purchase order number (a job name is fine if you have none).");
+        if (!d.contact_name) return bad("Enter your name.");
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) return bad("Enter a complete email address.");
+        Object.keys(d).forEach(k => { if (d[k] === "" || d[k] == null) delete d[k]; });
+        S.details = d; S.form = null; S.choices = null;
+        say({ t: "me", text: "My order details: " + (d.fulfilment === "pickup" ? "pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : "delivery to " + fullAddr(d)) + " on " + d.delivery_date + " · reference " + d.reference + " · " + d.contact_name + ", " + d.email + (d.phone ? ", " + d.phone : "") });
+        staffNote("The customer filled in the order details form.");
+        say({ t: "bot", text: "Thanks" + (d.contact_name ? ", " + d.contact_name.split(" ")[0] : "") + ", that is everything I need for the order. What can I get for you today?" });
+        const inp = $("abInput"); if (inp) inp.focus();
+    }
+
     function gateHtml(g) {
         if (g.t === "approve") return '<div class="ab-gate ab-cust"><h4>Place this order?</h4>Quote ' + esc(g.number) + ", total <b>" + money(g.total) + '</b> including GST.<div class="ab-row"><button class="ab-btn ab-go" data-ab="gate-yes">Yes, place the order</button><button class="ab-btn" data-ab="gate-no">Not yet</button></div></div>';
         // Staff-only prompts: nothing to press or read until the staff password is typed.
@@ -1065,7 +1147,7 @@
         return "";
     }
 
-    const detRows = d => [["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Reference / PO", d.reference], ["Job", d.job_name], ["Date wanted", d.delivery_date], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + d.delivery_address : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
+    const detRows = d => [["Company", d.company_name], ["Contact", d.contact_name], ["Email", d.email], ["Phone", d.phone], ["Reference / PO", d.reference], ["Job", d.job_name], ["Date wanted", d.delivery_date], ["How", d.fulfilment === "pickup" ? "Pick up" + (d.pickup_branch ? " from branch " + d.pickup_branch : "") : d.fulfilment === "delivery" ? "Delivery" + (d.delivery_address ? " to " + fullAddr(d) : "") + (d.site_contact || d.site_phone ? " (on site: " + [d.site_contact, d.site_phone].filter(Boolean).join(" ") + ")" : "") : ""], ["Notes", d.notes]].filter(x => x[1]);
     function drawSide() {
         const el = $("abSide"); if (!el) return;
         const qt = S.quote, d = S.details, det = detRows(d);
@@ -1106,8 +1188,11 @@
         const log = $("abLog");
         const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         const keep = {}; ["abCostIn", "abSellIn", "abPw", "abStaffUser"].forEach(id => { if ($(id)) keep[id] = $(id).value; });
-        log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : S.choices && !S.busy && !S.order ? '<div class="ab-choices">' + S.choices.map(c => '<button class="ab-btn ab-pick" data-ab="choice">' + esc(c) + "</button>").join("") + "</div>" : "");
-        Object.keys(keep).forEach(id => { if ($(id)) $(id).value = keep[id]; });
+        Array.from(log.querySelectorAll("#abForm input, #abForm select")).forEach(el => { if (el.id && el.id !== "abF_addr") keep[el.id] = el.value; });
+        const had = document.activeElement && document.activeElement.id;
+        log.innerHTML = S.log.map(entryHtml).join("") + (S.gate ? gateHtml(S.gate) : S.form && !S.busy && !S.order ? formHtml() : S.choices && !S.busy && !S.order ? '<div class="ab-choices">' + S.choices.map(c => '<button class="ab-btn ab-pick" data-ab="choice">' + esc(c) + "</button>").join("") + "</div>" : "");
+        Object.keys(keep).forEach(id => { if ($(id) && keep[id] !== "") $(id).value = keep[id]; });
+        if (had && /^abF_/.test(had) && $(had) && document.activeElement !== $(had)) $(had).focus();
         if (near || S.gate) log.scrollTop = log.scrollHeight;
         $("abStatus").textContent = S.gate ? "" : S.status;
         const inp = $("abInput"), btn = $("abSendBtn");
@@ -1173,8 +1258,10 @@
         catalogue().catch(e => console.warn("[AI Bot] product guide:", e.message || e));
         $("abMain").innerHTML = "";
         locNames();
-        say({ t: "bot", text: "Hi" + (cash ? "" : ", " + S.cust.name) + ". Before we pick your items, a few quick details so the order is ready at the end. Will you pick this up, or would you like it delivered?" });
-        S.choices = ["Pick up", "Delivery"]; draw();
+        say({ t: "bot", text: "Hi" + (cash ? "" : ", " + S.cust.name) + ". Before we pick your items, please fill in your order details below so everything is ready at the end. Will you pick this up, or would you like it delivered?" });
+        S.form = { how: "", addr: "", msg: "" }; draw();
+        const mine = S;
+        Promise.all([locNames(), savedAddresses().catch(e => { console.warn("[AI Bot] saved addresses:", e.message || e); })]).then(() => { if (mine === S && S.form) draw(); });
         const inp = $("abInput"); if (inp) inp.focus();
     }
 
@@ -1189,6 +1276,7 @@
         if (e.key !== "Enter") return;
         if (e.target.id === "abInput") { e.preventDefault(); const v = e.target.value; e.target.value = ""; send(v); }
         if (e.target.id === "abWho") { const first = document.querySelector("#abSug [data-ab=pick]"); if (first) startChat(first.dataset.no, first.dataset.no === K().NO_ACCOUNT_CUSTOMER); }
+        if (/^abF_/.test(e.target.id || "")) { e.preventDefault(); if (S.form) formSubmit(); return; }
         if (e.target.id === "abPw") { const u = document.querySelector('#abRoot [data-ab="gate-unlock"]'); if (u) u.click(); }
         if (e.target.classList && e.target.classList.contains("ab-qty")) { const u = e.target.parentNode.querySelector('[data-ab="it-add"]'); if (u) u.click(); }
         if (e.target.id === "abSellIn" || e.target.id === "abCostIn") { const b = document.querySelector('#abRoot [data-ab="gate-price"]'); if (b) b.click(); }
@@ -1214,6 +1302,9 @@
         else if (a === "it-see") { const pg = CAT && (CAT.byCode[b.dataset.no] || [])[0]; if (pg) { say({ t: "pic", id: pg.id, printed: pg.printed, section: pg.section }); zoom(pg.id); } }
         else if (a === "zoom-x") zoom(null);
         else if (a === "choice") send(b.textContent);
+        else if (a === "f-how") { if (S.form) { S.form.how = b.dataset.v; S.form.msg = ""; draw(); } }
+        else if (a === "f-go") { if (S.form) formSubmit(); }
+        else if (a === "f-skip") { if (S.form) { S.form = null; staffNote("The customer skipped the order details form."); say({ t: "bot", text: "No problem. What can I get for you today?" }); const inp = $("abInput"); if (inp) inp.focus(); } }
         else if (a === "addr") send(b.dataset.say);
         else if (a === "gate-no") closeGate(null);
         else if (a === "gate-price") {

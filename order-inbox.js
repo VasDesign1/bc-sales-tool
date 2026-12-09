@@ -1102,7 +1102,7 @@
                 await processDraft(d);
             });
         });
-        if (S.open == null) S.open = S.drafts[S.drafts.length - files.length].id;
+        if (S.open == null || S.open === -1) S.open = S.drafts[S.drafts.length - files.length].id;
         renderList(); renderReview();
     }
 
@@ -1850,8 +1850,7 @@
         { id: "ai", label: "AI", cols: [["usd", "Cost", 5, 1], ["reads", "Reads", 4, 1]], keep: ["usd"] },
     ];
     const HIST_GSTORE = "bcstOrderInboxHistGroups";
-    let histGroupsOpen = { email: true, order: true, docs: true, ai: true };
-    try { Object.assign(histGroupsOpen, JSON.parse(localStorage.getItem(HIST_GSTORE) || "{}")); } catch (e) {}
+    let histGroupsOpen = { email: false, order: false, docs: false, ai: false };      // always folded when the page opens (Faik, 2026-12-09)
     const histGroupCols = g => histGroupsOpen[g.id] ? g.cols : g.keep.map(k => g.cols.concat(g.extra || []).find(c => c[0] === k));
     const histCols = () => HIST_GROUPS.reduce((a, g) => a.concat(histGroupCols(g).map(c => ({ k: c[0], label: c[1], w: c[2], num: c[3] === 1, g: g.id }))), []);
     const docRank = (r, k) => { const x = docState(r, k); return histState(r) !== "created" ? -1 : !x ? 0 : x.state === "sent" ? 3 : x.state === "practice" ? 2 : 1; };
@@ -1879,7 +1878,7 @@
         return "<tr>" + HIST_GROUPS.map(g => { const open = histGroupsOpen[g.id], n = histGroupCols(g).length; return '<th class="oi-grp" data-act="hgrp" data-g="' + g.id + '" colspan="' + n + '" title="' + (open ? "Click to fold this group down to its main columns" : "Click to show all the columns of this group") + '">' + (open ? "▾ " : "▸ ") + g.label + "</th>"; }).join("") + "</tr>"
             + '<tr class="oi-sub">' + histCols().map(c => '<th data-act="hsort" data-k="' + c.k + '" data-g="' + c.g + '"' + (c.num ? ' class="num"' : "") + ' title="Click to sort" style="cursor:pointer;user-select:none;">' + c.label + (so.k === c.k ? (so.d > 0 ? " ▲" : " ▼") : "") + "</th>").join("") + "</tr>";
     }
-    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0); return cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
+    function histColsHtml() { const cols = histCols(), tot = cols.reduce((a, c) => a + c.w, 0); const tb = $("oiHistCols") && $("oiHistCols").parentNode; if (tb) tb.style.minWidth = Object.keys(histGroupsOpen).some(k => histGroupsOpen[k]) ? Math.round(tot * 15) + "px" : ""; return cols.map(c => '<col style="width:' + (c.w * 100 / tot).toFixed(2) + '%">').join(""); }
     // The User and Customer lists hold whoever and whatever is in the history right now.
     function histFilterSync() {
         const f = S.histF || (S.histF = {}), all = histAll();
@@ -2258,7 +2257,7 @@
         else if (act === "histx") histExport();
         else if (act === "histclear") confirmClearHist();
         else if (act === "cloudon") { CLOUD.state = "off"; renderHist(); cloudSync(true); }
-        else if (act === "open") { S.open = +b.dataset.id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); }
+        else if (act === "open") { const id = +b.dataset.id; if (S.open === id) { S.open = -1; S.view = {}; renderList(); renderReview(); } else { S.open = id; S.view = {}; renderList(); renderReview(); window.scrollTo({ top: $("oiReview").offsetTop - 10, behavior: "smooth" }); } }
         else if (!d) return;
         else if (act === "view") { S.view.att = +b.dataset.i; $("oiSrc").innerHTML = sourceHtml(d); }
         else if (act === "rmline") { d.form.lines.splice(+b.dataset.i, 1); renderForm(); }
