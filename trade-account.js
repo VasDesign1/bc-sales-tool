@@ -456,12 +456,13 @@
 
     function wire(root) {
         root.addEventListener("click", e => {
+            // "show in history" is a link, so it is handled before ordinary links (the Wiise arrows) are let through
+            const jump = e.target.closest("[data-ta-jump]");
+            if (jump) { const id = +jump.dataset.taJump, m = S.model.byId.get(id); if (m) { e.preventDefault(); S.h.on = true; S.h.type = ""; S.h.state = ""; S.h.q = m.no; S.open.add("h" + id); render(); $("taHWrap").scrollIntoView({ behavior: "smooth", block: "start" }); } return; }
             if (e.target.closest("a")) return;
             if (e.target.closest("#taReload")) { load(); return; }
             if (e.target.closest("#taHToggle")) { S.h.on = !S.h.on; render(); return; }
             if (e.target.closest("#taHMoreBtn")) { S.h.limit += 300; render(); return; }
-            const jump = e.target.closest("[data-ta-jump]");
-            if (jump) { const id = +jump.dataset.taJump, m = S.model.byId.get(id); if (m) { S.h.on = true; S.h.type = ""; S.h.state = ""; S.h.q = m.no; S.open.add("h" + id); render(); $("taHWrap").scrollIntoView({ behavior: "smooth", block: "start" }); } return; }
             const card = e.target.closest("[data-ta-reason]");
             if (card) { S.f.reason = S.f.reason === card.dataset.taReason ? "" : card.dataset.taReason; render(); return; }
             const th = e.target.closest("th[data-ta-sort], th[data-ta-hsort]");
