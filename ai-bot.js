@@ -944,7 +944,8 @@
 #abRoot .ab-ok { color: #2e7d32; font-weight: 700; } #abRoot .ab-no { color: #c62828; font-weight: 700; }
 #abRoot table.ab-q { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 #abRoot table.ab-q th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; padding: 4px 6px; border-bottom: 1px solid rgba(120,130,170,.4); }
-#abRoot table.ab-q td { padding: 5px 6px; border-bottom: 1px solid rgba(120,130,170,.18); vertical-align: top; }
+#abRoot table.ab-q td { padding: 5px 6px; border-bottom: 1px solid rgba(120,130,170,.18); vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+#abRoot table.ab-q th { white-space: nowrap; }
 #abRoot table.ab-q .ab-r { text-align: right; white-space: nowrap; }
 #abRoot .ab-tot { display: flex; justify-content: flex-end; gap: 22px; margin-top: 8px; font-size: 13px; }
 #abRoot .ab-tot b { font-size: 15px; }
@@ -956,7 +957,9 @@
 #abRoot .ab-gate input { display: block; margin-top: 3px; width: 130px; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(120,130,170,.7); font: inherit; background: #fff; color: #222; }
 #abRoot .ab-send { display: flex; gap: 8px; padding: 12px; border-top: 1px solid rgba(120,130,170,.3); }
 #abRoot .ab-status { padding: 0 16px 8px; font-size: 12.5px; opacity: .75; min-height: 18px; }
-#abRoot .ab-side { padding: 14px 16px; }
+#abRoot .ab-side { padding: 14px 16px; min-width: 0; overflow-wrap: anywhere; }
+#abRoot .ab-cols > * { min-width: 0; }
+#abRoot .ab-card { min-width: 0; max-width: 100%; }
 #abRoot .ab-side h3 { margin: 0 0 8px; font-size: 15px; }
 #abRoot .ab-side h3 + .ab-sub { margin-top: -4px; }
 #abRoot .ab-sub { font-size: 12.5px; opacity: .75; margin-bottom: 8px; }
