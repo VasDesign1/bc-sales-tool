@@ -1957,6 +1957,8 @@
             <!-- Finance group has its own allow-list (PNL_VIEWERS), separate from the owner-only groups above. -->
             <div class="group-label financeNav" style="display:none;">Finance</div>
             <a data-tab="pnl" class="financeNav" style="display:none;">Profit &amp; Loss (Ledger)</a>
+            <!-- Trade A/C 2420 (trade-account.js): owner-only trial (Faik, 2026-12-09). The Finance label above shows for him as a P&L viewer. -->
+            <a data-tab="tradeAc" class="restrictedNav" style="display:none;">Trade A/C 2420</a>
 
             <!-- Operations group: owner-only (Faik, 2026-11-25). Staff Activity = who raised,
                  changed, shipped, invoiced and received what (staff-activity.js). -->
@@ -4345,6 +4347,8 @@
 
             <!-- TAB: Staff Activity (owner-only, 2026-11-25). Built and drawn by staff-activity.js. -->
             <section data-tab-content="staffActivity" style="display:none;"><div id="saRoot"></div></section>
+            <!-- TAB: Trade A/C 2420 (owner-only trial, 2026-12-09). Built and drawn by trade-account.js; live from Wiise, read-only. -->
+            <section data-tab-content="tradeAc" style="display:none;"><div id="taRoot"></div></section>
             <!-- TAB: Item Changes (owner-only, 2026-11-26). Built and drawn by item-changes.js; same file as Staff Activity. -->
             <section data-tab-content="itemChanges" style="display:none;"><div id="icRoot"></div></section>
             <!-- TABS: Customer Changes / Vendor Changes (owner-only, 2026-11-26). item-changes.js moves #icRoot into whichever of the three is open. -->
@@ -4785,6 +4789,7 @@ const TAB_TITLES = {
     keyCustomers: "Key Customer Sales",
     ordersPastDel: "Orders past Requested Delivery",
     pnl: "Profit & Loss (General Ledger)",
+    tradeAc: "Trade A/C 2420 (Cash Sales Account)",
     staffActivity: "Staff Activity",
     itemChanges: "Item Changes",
     customerChanges: "Customer Changes",
@@ -6002,7 +6007,7 @@ function setActiveTab(name) {
         nextPaint().then(eomOpenWithProgress)
             .catch(e => { console.warn("[EOM] staged build failed, plain render instead:", e); if (state.tab === "eom") renderCurrentTab(); })
             .finally(hideBusy);
-    } else if (state.invoices.length || name === "pnl" || name === "staffActivity" || name === "itemChanges" || name === "customerChanges" || name === "vendorChanges" || name === "orderInbox" || name === "aiBot") renderCurrentTab();
+    } else if (state.invoices.length || name === "pnl" || name === "staffActivity" || name === "itemChanges" || name === "customerChanges" || name === "vendorChanges" || name === "orderInbox" || name === "aiBot" || name === "tradeAc") renderCurrentTab();
     window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -6050,6 +6055,7 @@ function renderCurrentTab() {
         case "shippedNotInv":          renderShippedNotInv(); break;
         case "salespersonMarginRate":  renderSalespersonMarginRunRate(); break;
         case "pnl":                    renderPnl(); break;
+        case "tradeAc":                if (typeof renderTradeAc === "function") renderTradeAc(); break;
         case "staffActivity":          if (typeof renderStaffActivity === "function") renderStaffActivity(); break;
         case "itemChanges":            if (typeof renderItemChanges === "function") renderItemChanges(); break;
         case "customerChanges":        if (typeof renderCustomerChanges === "function") renderCustomerChanges(); break;
@@ -17989,7 +17995,8 @@ const RESTRICTED_NAV_OWNER = "faiko@vicair.com.au";
 // Staff Activity (Operations group) is owner-only (Faik, 2026-11-25).
 // Item / Customer / Vendor Changes (Operations group) are owner-only (Faik, 2026-11-26).
 // Order Inbox (Operations group) is an owner-only trial (Faik, 2026-12-03).
-const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPastDel", "orderInbox", "aiBot"]);
+// Trade A/C 2420 (Finance group) is an owner-only trial (Faik, 2026-12-09).
+const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPastDel", "orderInbox", "aiBot", "tradeAc"]);
 // Operations group (Staff Activity + Item / Customer / Vendor Changes) has its
 // own allow-list: Faik, and Daniel added by Faik 2026-12-01. Nobody else.
 const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChanges", "vendorChanges"]);
@@ -19565,6 +19572,7 @@ else showThemePicker(false);
 <script src="activity-engine.js"></script>
 <script src="staff-activity.js"></script>
 <script src="item-changes.js"></script>
+<script src="trade-account.js"></script>
 <script src="order-inbox.js"></script>
 <script src="ai-bot.js"></script>
 <script src="help.js"></script>
