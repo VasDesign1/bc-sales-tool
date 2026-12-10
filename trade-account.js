@@ -404,6 +404,8 @@
         #taRoot table.ds-table td { vertical-align:top; }
         #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
         @media (max-width: 1300px) { #taRoot .kpi-row.ta-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        #taRoot .panel-header { align-items:baseline; }
+        #taRoot .panel-header h2 { margin-bottom:0; }
         #taRoot .ta-more { margin:10px 0 4px; text-align:center; }
         #taRoot .ta-ai .panel-header input[type=password] { width:300px; max-width:100%; }
         #taRoot .ta-ai-body { padding:12px 18px 16px; font-size:12.5px; }
@@ -547,7 +549,7 @@
     // ---------------------------------------------------------------
     // AI action summary (Faik, 2026-12-10)
     // A panel that is always shown (no button to open it). Claude turns the open entries into a plain to-do list for accounts, the page shows
-    // it, and "Email it to me" sends it from the signed-in person's own Outlook to their own address
+    // it, and "Email it to" sends it from the signed-in person's own Outlook to the addresses in the box beside it
     // with an Excel list attached. Read-only: nothing is written to Wiise.
     //   - Every figure comes from build(); the AI only writes the words. checkOf() then looks for any
     //     document number the AI mentioned that is not on the account, and any open entry it left out.
@@ -557,13 +559,15 @@
     //     scheduled robot can reuse them later for a daily email.
     // ---------------------------------------------------------------
     const AI_KEY = "bcstTradeAcAiKey", AI_MODEL = "claude-opus-5-5", AI_SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
-    const AI_TO = "bcstTradeAcAiTo";
-    const AI = { busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null, to: (() => { try { return localStorage.getItem(AI_TO) || ""; } catch (e) { return ""; } })() };
+    const AI_TO = "bcstTradeAcAiSendTo";
+    const AI = { busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null, to: (() => { try { return localStorage.getItem(AI_TO); } catch (e) { return null; } })() };      // to = null until something is typed: the box then starts with your own address
     const aiKey = () => { try { return localStorage.getItem(AI_KEY) || ""; } catch (e) { return ""; } };
     const myMail = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
-    // Extra recipients typed next to "Email it to me" (Faik, 2026-12-10). Remembered in this browser.
-    const alsoTo = () => { const me = myMail(), all = String(AI.to || "").split(/[\s,;]+/).map(a => a.trim().toLowerCase()).filter(Boolean);
-        return { ok: [...new Set(all.filter(a => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a) && a !== me))], bad: all.filter(a => !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a)) }; };
+    // Who the email goes to (Faik, 2026-12-10): one box, filled in with your own address to start with. Change it, or add
+    // others after a comma; it does not have to include you. What is typed is remembered in this browser.
+    const sendToText = () => AI.to == null ? myMail() : AI.to;
+    const sendTo = () => { const all = sendToText().split(/[\s,;]+/).map(a => a.trim().toLowerCase()).filter(Boolean), good = a => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a);
+        return { ok: [...new Set(all.filter(good))], bad: all.filter(a => !good(a)) }; };
     const r2 = n => cents(n) / 100;
     const openSorted = M => M.entries.filter(e => e.open).sort((a, b) => REASON_ORDER.indexOf(a.reason) - REASON_ORDER.indexOf(b.reason) || Math.abs(b.rem) - Math.abs(a.rem));
     const nosOf = (M, ids) => ids.map(id => (M.byId.get(id) || {}).no).filter(Boolean);
@@ -745,7 +749,8 @@
     async function emailSummary() {
         const me = myMail();
         if (!me) throw new Error("You are not signed in.");
-        const also = alsoTo();
+        const also = sendTo();
+        if (!also.ok.length && !also.bad.length) throw new Error("Type the email address to send it to in the box next to the button.");
         if (also.bad.length) throw new Error("Not an email address: " + also.bad.join(", ") + ". Fix it in the box and press Email again; nothing was sent.");
         const acc = bcMsalInstance.getAllAccounts()[0], scopes = ["https://graph.microsoft.com/Mail.Send"];
         let token;      // first, while the click still counts for the one-off "send mail as you" approval window
@@ -753,11 +758,11 @@
         const M = S.model;
         const msg = { message: { subject: "Trade A/C " + CUST + ": what to do, " + fmtDate(M.today) + " (balance " + fmtMoneyFull(M.balance) + ")",
             body: { contentType: "HTML", content: emailDoc(summaryHtml(M, AI.out, AI.chk, AI.at, pageColours())) },
-            toRecipients: [me].concat(also.ok).map(a => ({ emailAddress: { address: a } })),      // the person who pressed the button, plus only the addresses they typed in the box
+            toRecipients: also.ok.map(a => ({ emailAddress: { address: a } })),      // only the addresses in the box next to the button
             attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: xlsxName(M), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(workbookOf(M), { type: "base64", bookType: "xlsx" }) }] }, saveToSentItems: true };
         const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
         if (!r.ok) { let t = ""; try { t = ((await r.json()).error || {}).message || ""; } catch (e) { } throw new Error("Outlook refused the email (" + r.status + "). " + t); }
-        return [me].concat(also.ok);
+        return also.ok;
     }
 
     async function aiClick(what) {
@@ -788,15 +793,15 @@
             body += '<div>This needs a Claude API key. It is kept only in this browser on this computer: it is not in the tool\'s code, not in SharePoint, and is sent nowhere but to Claude itself.</div>';
         } else {
             ctl = '<button type="button" class="more-btn' + (AI.out ? "" : " go") + '" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ' title="Have the AI write a to-do list for accounts from the figures on this page">' + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
-                + (AI.out ? '<button type="button" class="more-btn go" data-ta-ai="send"' + dis + ' title="Sends the summary below from your own Outlook to ' + escapeAttr(me || "your own address") + ', with the Excel list attached">' + (AI.busy === "send" ? "Sending…" : "Email it to me") + "</button>"
-                    + '<input type="text" id="taAiTo" class="mini-select" value="' + escapeAttr(AI.to) + '" placeholder="and also to: name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Optional. Other people who should get the same email; separate addresses with a comma. Leave empty to send only to yourself."' + dis + ">"
+                + (AI.out ? '<button type="button" class="more-btn go" data-ta-ai="send"' + dis + ' title="Sends the summary below from your own Outlook to the addresses in the box, with the Excel list attached">' + (AI.busy === "send" ? "Sending…" : "Email it to") + "</button>"
+                    + '<input type="text" id="taAiTo" class="mini-select" value="' + escapeAttr(sendToText()) + '" placeholder="name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Who gets the email. It starts with your own address; change it or add others, separated by a comma."' + dis + ">"
                     + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
                 + '<button type="button" class="more-btn" data-ta-ai="change"' + dis + ' title="Key ending …' + escapeAttr(key.slice(-4)) + ', kept only in this browser">Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button>";
         }
         if (AI.err) body += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
         if (AI.note) body += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
         if (AI.out && M && !AI.keyEdit) body += '<div class="ta-ai-prev">' + summaryHtml(M, AI.out, AI.chk, AI.at, pageColours()) + "</div>";
-        const h = '<div class="panel ta-ai"><div class="panel-header"><h2>AI action summary</h2><div class="meta">' + (AI.out ? "written at " + esc(AI.at) + (me ? " · emails to " + esc(me) : "") : "a to-do list for accounts, written from the figures on this page") + "</div>"
+        const h = '<div class="panel ta-ai"><div class="panel-header"><h2>AI action summary</h2><div class="meta">' + (AI.out ? "written at " + esc(AI.at) : "a to-do list for accounts, written from the figures on this page") + "</div>"
             + '<div class="sni-ctl">' + ctl + "</div></div>" + (body ? '<div class="ta-ai-body">' + body + "</div>" : "") + "</div>";
         if (h !== AI.drawn) { box.innerHTML = h; AI.drawn = h; }      // only redraw on a real change, so a key being typed is not wiped by the page redrawing
     }

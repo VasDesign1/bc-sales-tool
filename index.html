@@ -1891,42 +1891,47 @@
         html.theme-pavilion .signin-card .big-btn { background: #6e7d5e; color: #f9f5ec; box-shadow: 0 4px 14px rgba(110,125,94,0.30); }
         html.theme-pavilion .theme-btn { color: #2e3329; border-color: rgba(46,51,41,0.18); }
         html.theme-pavilion .progress { background: #6e7d5e; color: #f9f5ec; box-shadow: 0 4px 18px rgba(110,125,94,0.28); }
-        /* ---- Buttons outside the usual panel headings (Faik, 2026-12-10) ----
-           The small buttons in a tab's top note (Reload from Wiise, Get latest from Wiise, the round arrow) and the
-           View by / Daily / Weekly pills kept the old blue-on-white look in every theme. They now take each theme's
-           own button colours; a .more-btn.go is the main action of its row and is filled like the toolbar buttons. */
-        .panel-header .more-btn.go, .panel-header .more-btn.go:hover { background: #3f51b5; color: #fff; border-color: #3f51b5; }
+        /* ---- Small buttons everywhere (Faik, 2026-12-10) ----
+           .more-btn and the .gp-filter-btn pills used to be styled only inside a panel heading, so the ones in a
+           tab's top note (Reload / Get latest from Wiise, the round arrow), under a table (Show more) and the
+           View by / Daily / Weekly pills kept a plain or blue-on-white look in every theme. They now take each
+           theme's own button colours wherever they sit. A .more-btn.go is the main action of its row and is
+           filled like the toolbar buttons. The first rule has no weight of its own, so any older rule still wins. */
+        :where(.more-btn, .gp-filter-btn) { background: white; color: #3f51b5; border: 1px solid #d6d8eb; padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; font-family: inherit; }
+        :where(.more-btn, .gp-filter-btn):hover { background: #eef0fb; }
+        :where(.gp-filter-btn).active { background: #3f51b5; color: white; border-color: #3f51b5; }
+        .more-btn.go, .more-btn.go:hover { background: #3f51b5; color: #fff; border-color: #3f51b5; }
         .more-btn:disabled { opacity: .5; cursor: default; }
-        html.theme-onyx .rr-tgt .more-btn, html.theme-onyx .panel-header .gp-filter-btn { background: transparent; color: #d4af7a; border-color: #2a2820; }
-        html.theme-onyx .rr-tgt .more-btn:hover, html.theme-onyx .panel-header .gp-filter-btn:hover { background: #1c1b18; }
-        html.theme-onyx .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-onyx .panel-header .more-btn.go, html.theme-onyx .panel-header .more-btn.go:hover { background: #d4af7a; color: #0a0a0b; border-color: transparent; }
-        html.theme-linen .rr-tgt .more-btn, html.theme-linen .panel-header .gp-filter-btn { background: transparent; color: #5b6e3f; border-color: rgba(45,42,36,0.24); }
-        html.theme-linen .rr-tgt .more-btn:hover, html.theme-linen .panel-header .gp-filter-btn:hover { background: rgba(91,110,63,0.10); }
-        html.theme-linen .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-linen .panel-header .more-btn.go, html.theme-linen .panel-header .more-btn.go:hover { background: #5b6e3f; color: #f4f1eb; border-color: transparent; }
-        html.theme-aurora .rr-tgt .more-btn, html.theme-aurora .panel-header .gp-filter-btn { background: transparent; color: #d4baff; border-color: rgba(255,255,255,0.12); }
-        html.theme-aurora .rr-tgt .more-btn:hover, html.theme-aurora .panel-header .gp-filter-btn:hover { background: rgba(181,123,255,0.12); }
-        html.theme-aurora .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-aurora .panel-header .more-btn.go, html.theme-aurora .panel-header .more-btn.go:hover { background: linear-gradient(135deg, #b57bff, #6be0ff); color: #08081b; border-color: transparent; }
-        html.theme-atelier .rr-tgt .more-btn, html.theme-atelier .panel-header .gp-filter-btn { background: #fff; color: #000; border: 2px solid #000; border-radius: 0; font-weight: 700; }
-        html.theme-atelier .rr-tgt .more-btn:hover, html.theme-atelier .panel-header .gp-filter-btn:hover { background: #000; color: #fff; }
-        html.theme-atelier .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-atelier .panel-header .more-btn.go, html.theme-atelier .panel-header .more-btn.go:hover { background: #ff4400; color: #fff; border-color: transparent; }
-        html.theme-concierge .rr-tgt .more-btn, html.theme-concierge .panel-header .gp-filter-btn { background: #f3eee5; color: #0e4d3f; border-color: rgba(44,42,38,0.18); }
-        html.theme-concierge .rr-tgt .more-btn:hover, html.theme-concierge .panel-header .gp-filter-btn:hover { background: rgba(14,77,63,0.08); }
-        html.theme-concierge .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-concierge .panel-header .more-btn.go, html.theme-concierge .panel-header .more-btn.go:hover { background: #0e4d3f; color: #f3eee5; border-color: transparent; }
-        html.theme-glacier .rr-tgt .more-btn, html.theme-glacier .panel-header .gp-filter-btn { background: #ffffff; color: #1b4f7e; border-color: rgba(26,39,56,0.14); }
-        html.theme-glacier .rr-tgt .more-btn:hover, html.theme-glacier .panel-header .gp-filter-btn:hover { background: rgba(27,79,126,0.06); }
-        html.theme-glacier .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-glacier .panel-header .more-btn.go, html.theme-glacier .panel-header .more-btn.go:hover { background: #1b4f7e; color: #f6f9fb; border-color: transparent; }
-        html.theme-marble .rr-tgt .more-btn, html.theme-marble .panel-header .gp-filter-btn { background: #f9fafb; color: #1e3a5f; border-color: rgba(28,40,51,0.14); }
-        html.theme-marble .rr-tgt .more-btn:hover, html.theme-marble .panel-header .gp-filter-btn:hover { background: rgba(30,58,95,0.06); }
-        html.theme-marble .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-marble .panel-header .more-btn.go, html.theme-marble .panel-header .more-btn.go:hover { background: #1e3a5f; color: #f9fafb; border-color: transparent; }
-        html.theme-pavilion .rr-tgt .more-btn, html.theme-pavilion .panel-header .gp-filter-btn { background: #f9f5ec; color: #2e3329; border-color: rgba(46,51,41,0.18); }
-        html.theme-pavilion .rr-tgt .more-btn:hover, html.theme-pavilion .panel-header .gp-filter-btn:hover { background: rgba(110,125,94,0.08); }
-        html.theme-pavilion .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-pavilion .panel-header .more-btn.go, html.theme-pavilion .panel-header .more-btn.go:hover { background: #6e7d5e; color: #f9f5ec; border-color: transparent; }
-        html.theme-velvet .rr-tgt .more-btn, html.theme-velvet .panel-header .gp-filter-btn { background: #1a0a0f; color: #c9a04a; border-color: rgba(201,160,74,0.20); }
-        html.theme-velvet .rr-tgt .more-btn:hover, html.theme-velvet .panel-header .gp-filter-btn:hover { background: rgba(201,160,74,0.10); }
-        html.theme-velvet .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-velvet .panel-header .more-btn.go, html.theme-velvet .panel-header .more-btn.go:hover { background: #c9a04a; color: #1a0a0f; border-color: transparent; }
-        html.theme-bibliotheque .rr-tgt .more-btn, html.theme-bibliotheque .panel-header .gp-filter-btn { background: #fbf6e6; color: #7a1f2b; border-color: rgba(42,28,14,0.18); }
-        html.theme-bibliotheque .rr-tgt .more-btn:hover, html.theme-bibliotheque .panel-header .gp-filter-btn:hover { background: rgba(122,31,43,0.08); }
-        html.theme-bibliotheque .panel-header .gp-filter-btn.active:not(.low):not(.high), html.theme-bibliotheque .panel-header .more-btn.go, html.theme-bibliotheque .panel-header .more-btn.go:hover { background: #7a1f2b; color: #f6efdd; border-color: transparent; }
+        html.theme-onyx .more-btn, html.theme-onyx .gp-filter-btn { background: transparent; color: #d4af7a; border-color: #2a2820; }
+        html.theme-onyx .more-btn:hover, html.theme-onyx .gp-filter-btn:hover { background: #1c1b18; }
+        html.theme-onyx .gp-filter-btn.active:not(.low):not(.high), html.theme-onyx .more-btn.go, html.theme-onyx .more-btn.go:hover { background: #d4af7a; color: #0a0a0b; border-color: transparent; }
+        html.theme-linen .more-btn, html.theme-linen .gp-filter-btn { background: transparent; color: #5b6e3f; border-color: rgba(45,42,36,0.24); }
+        html.theme-linen .more-btn:hover, html.theme-linen .gp-filter-btn:hover { background: rgba(91,110,63,0.10); }
+        html.theme-linen .gp-filter-btn.active:not(.low):not(.high), html.theme-linen .more-btn.go, html.theme-linen .more-btn.go:hover { background: #5b6e3f; color: #f4f1eb; border-color: transparent; }
+        html.theme-aurora .more-btn, html.theme-aurora .gp-filter-btn { background: transparent; color: #d4baff; border-color: rgba(255,255,255,0.12); }
+        html.theme-aurora .more-btn:hover, html.theme-aurora .gp-filter-btn:hover { background: rgba(181,123,255,0.12); }
+        html.theme-aurora .gp-filter-btn.active:not(.low):not(.high), html.theme-aurora .more-btn.go, html.theme-aurora .more-btn.go:hover { background: linear-gradient(135deg, #b57bff, #6be0ff); color: #08081b; border-color: transparent; }
+        html.theme-atelier .more-btn, html.theme-atelier .gp-filter-btn { background: #fff; color: #000; border: 2px solid #000; border-radius: 0; font-weight: 700; }
+        html.theme-atelier .more-btn:hover, html.theme-atelier .gp-filter-btn:hover { background: #000; color: #fff; }
+        html.theme-atelier .gp-filter-btn.active:not(.low):not(.high), html.theme-atelier .more-btn.go, html.theme-atelier .more-btn.go:hover { background: #ff4400; color: #fff; border-color: transparent; }
+        html.theme-concierge .more-btn, html.theme-concierge .gp-filter-btn { background: #f3eee5; color: #0e4d3f; border-color: rgba(44,42,38,0.18); }
+        html.theme-concierge .more-btn:hover, html.theme-concierge .gp-filter-btn:hover { background: rgba(14,77,63,0.08); }
+        html.theme-concierge .gp-filter-btn.active:not(.low):not(.high), html.theme-concierge .more-btn.go, html.theme-concierge .more-btn.go:hover { background: #0e4d3f; color: #f3eee5; border-color: transparent; }
+        html.theme-glacier .more-btn, html.theme-glacier .gp-filter-btn { background: #ffffff; color: #1b4f7e; border-color: rgba(26,39,56,0.14); }
+        html.theme-glacier .more-btn:hover, html.theme-glacier .gp-filter-btn:hover { background: rgba(27,79,126,0.06); }
+        html.theme-glacier .gp-filter-btn.active:not(.low):not(.high), html.theme-glacier .more-btn.go, html.theme-glacier .more-btn.go:hover { background: #1b4f7e; color: #f6f9fb; border-color: transparent; }
+        html.theme-marble .more-btn, html.theme-marble .gp-filter-btn { background: #f9fafb; color: #1e3a5f; border-color: rgba(28,40,51,0.14); }
+        html.theme-marble .more-btn:hover, html.theme-marble .gp-filter-btn:hover { background: rgba(30,58,95,0.06); }
+        html.theme-marble .gp-filter-btn.active:not(.low):not(.high), html.theme-marble .more-btn.go, html.theme-marble .more-btn.go:hover { background: #1e3a5f; color: #f9fafb; border-color: transparent; }
+        html.theme-pavilion .more-btn, html.theme-pavilion .gp-filter-btn { background: #f9f5ec; color: #2e3329; border-color: rgba(46,51,41,0.18); }
+        html.theme-pavilion .more-btn:hover, html.theme-pavilion .gp-filter-btn:hover { background: rgba(110,125,94,0.08); }
+        html.theme-pavilion .gp-filter-btn.active:not(.low):not(.high), html.theme-pavilion .more-btn.go, html.theme-pavilion .more-btn.go:hover { background: #6e7d5e; color: #f9f5ec; border-color: transparent; }
+        html.theme-velvet .more-btn, html.theme-velvet .gp-filter-btn { background: #1a0a0f; color: #c9a04a; border-color: rgba(201,160,74,0.20); }
+        html.theme-velvet .more-btn:hover, html.theme-velvet .gp-filter-btn:hover { background: rgba(201,160,74,0.10); }
+        html.theme-velvet .gp-filter-btn.active:not(.low):not(.high), html.theme-velvet .more-btn.go, html.theme-velvet .more-btn.go:hover { background: #c9a04a; color: #1a0a0f; border-color: transparent; }
+        html.theme-bibliotheque .more-btn, html.theme-bibliotheque .gp-filter-btn { background: #fbf6e6; color: #7a1f2b; border-color: rgba(42,28,14,0.18); }
+        html.theme-bibliotheque .more-btn:hover, html.theme-bibliotheque .gp-filter-btn:hover { background: rgba(122,31,43,0.08); }
+        html.theme-bibliotheque .gp-filter-btn.active:not(.low):not(.high), html.theme-bibliotheque .more-btn.go, html.theme-bibliotheque .more-btn.go:hover { background: #7a1f2b; color: #f6efdd; border-color: transparent; }
     </style>
 </head>
 <body>
