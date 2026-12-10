@@ -134,9 +134,11 @@ function setUpAi() {
     global.window.aiModels = {
         modelFor: async id => { if (settings === undefined) settings = LOCAL >= 0 ? null : await spReadJson("/" + AIM.SETTINGS_FILE).catch(() => null); return AIM.pick(settings, id); },
         usd: AIM.usd,
-        log: row => { const u = row.usage || {}; USAGE.push({ ts: new Date().toISOString(), by: "morning robot", tool: row.tool, key: row.key, model: row.model,
+        // Recorded under the robot's own key row in the AI model window (tradeAcRobot / overdueAcRobot). Only a run that
+        // goes to the owner alone, or sends nothing, is a test; a real send started by hand is not (Faik, 2026-12-10).
+        log: row => { const u = row.usage || {}; USAGE.push({ ts: new Date().toISOString(), by: "morning robot", tool: row.tool, key: row.key + "Robot", model: row.model,
             tin: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), tout: u.output_tokens || 0,
-            usd: Math.round((row.usd || 0) * 1e6) / 1e6, what: "Robot email: " + row.what + (BY_HAND ? " (run by hand)" : ""), test: BY_HAND }); },
+            usd: Math.round((row.usd || 0) * 1e6) / 1e6, what: "Robot email: " + row.what + (OWNER_ONLY ? " (test run, to the owner only)" : DRY ? " (dry run, nothing sent)" : BY_HAND ? " (sent by hand)" : ""), test: OWNER_ONLY || DRY }); },
     };
 }
 async function saveUsage() {

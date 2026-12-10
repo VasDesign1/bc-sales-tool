@@ -173,7 +173,11 @@
         // ==================================================================
         // The owner's window
         // ==================================================================
-        const KEYS = TOOLS.map(t => ({ id: t.id, tool: t })).concat([{ id: "test", name: "Test key", key: "sales-tool-test-browser", where: "Your browser (the \"AI: my test key\" switch)" }]);
+        // The accounts robot (scripts/accounts-emails.js) has its own two keys in GitHub. Each gets its own row, right under
+        // the tab it writes for; it has no model of its own (it runs the model picked for that tab). Faik, 2026-12-10.
+        const ROBOT_KEYS = { tradeAc: { id: "tradeAcRobot", name: "Trade A/C 2420 summary (robot)", key: "trade-ac-2420-robot", where: "GitHub secret TRADE_AC_API_KEY (accounts robot, every working morning)", same: "tradeAc" },
+            overdueAc: { id: "overdueAcRobot", name: "Overdue Accounts email notes (robot)", key: "overdue-accounts-robot", where: "GitHub secret OVERDUE_API_KEY (accounts robot, 1 PM on overdue email days)", same: "overdueAc" } };
+        const KEYS = [].concat.apply([], TOOLS.map(t => [{ id: t.id, tool: t }].concat(ROBOT_KEYS[t.id] || []))).concat([{ id: "test", name: "Test key", key: "sales-tool-test-browser", where: "Your browser (the \"AI: my test key\" switch)" }]);
         const UI = { open: false, sort: { main: null, hist: { col: "ts", dir: -1 } }, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "" };
         const month = () => new Date().toISOString().slice(0, 7);      // calendar month, UTC, as the Claude Console counts
         const money = n => "US$" + (n || 0).toFixed(n > 0 && n < 0.995 ? 3 : 2);
@@ -192,7 +196,8 @@
                         what: ["Order Inbox", r.cust || r.from || r.subject || "", r.so ? "order " + r.so : r.state === "failed" ? "read failed" : "read, no order yet", r.reads > 1 ? r.reads + " reads" : ""].filter(Boolean).join(" · "), test: !!r.testKey }),
                     dir("ai-bot-history", (r, n) => ({ ts: r.at, key: r.key === "test" ? "test" : "aiBot", model: r.model || DEFAULT, usd: +r.usd || 0, who: r.by || n,
                         what: ["AI Bot", (r.custNo || "") + (r.custName ? " " + r.custName : ""), r.order ? "order " + r.order : r.quote ? "quote " + r.quote : "", (r.calls || 0) + " AI calls"].filter(Boolean).join(" · "), test: r.key === "test" })),
-                    dir(USAGE_DIR, (r, n) => ({ ts: r.ts, key: r.key, model: r.model || DEFAULT, usd: +r.usd || 0, who: r.by || n, what: r.what || "", test: !!r.test })),
+                    // the accounts robot's first records (10 Dec 2026) were written under the tab's key name: show them on the robot's row
+                    dir(USAGE_DIR, (r, n) => ({ ts: r.ts, key: r.by === "morning robot" && ROBOT_KEYS[r.key] ? ROBOT_KEYS[r.key].id : r.key, model: r.model || DEFAULT, usd: +r.usd || 0, who: r.by || n, what: r.what || "", test: !!r.test })),
                 ]);
                 UI.hist = rows.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
             } catch (e) { UI.histErr = String((e && e.message) || e); }
@@ -323,7 +328,7 @@
             sorted(KEYS, "main", mainVal).forEach(k => {
                 const t = k.tool;
                 h += "<tr><td><strong>" + esc(t ? t.name : k.name) + "</strong></td><td><code>" + esc(t ? t.key : k.key) + "</code></td><td>" + esc(t ? t.where : k.where) + (keyState(k) ? "<div>" + keyState(k) + "</div>" : "") + "</td>"
-                    + "<td>" + (t ? sel(t) : testModels(testKey)) + '</td><td class="num">' + costCell(k) + "</td>"
+                    + "<td>" + (t ? sel(t) : k.same ? '<span class="aim-dim">Same as the tab: </span><strong>' + esc(nameOf(model(k.same))) + "</strong>" : testModels(testKey)) + '</td><td class="num">' + costCell(k) + "</td>"
                     + '<td style="white-space:nowrap;"><button type="button" data-aim="hist" data-key="' + k.id + '">' + (UI.pane && UI.pane.kind === "hist" && UI.pane.key === k.id ? "Hide history" : "History") + "</button>" + (t && t.test ? ' <button type="button" class="go" data-aim="test" data-key="' + k.id + '">Test</button>' : "")
                     + (k.id === "test" ? ' <button type="button" data-aim="keyEdit">' + (testKey ? "Change key" : "Set key") + "</button>" : "") + "</td></tr>";
                 if (k.id === "test" && UI.keyEdit) h += '<tr><td></td><td colspan="5"><input type="password" id="aimKey" autocomplete="new-password" spellcheck="false" placeholder="Paste the test key here: sk-ant-…" style="width:320px;"> <button type="button" class="go" data-aim="keySave">Save</button>'
@@ -347,7 +352,7 @@
                     + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr>' + th("hist", "ts", "When") + th("hist", "who", "By") + th("hist", "what", "What") + th("hist", "model", "Model") + th("hist", "usd", "Cost", true) + "</tr></thead><tbody>"
                         + rows.slice(0, 500).map(r => "<tr><td style=\"white-space:nowrap;\">" + esc(when(r.ts)) + "</td><td>" + esc(who(r.who)) + "</td><td>" + esc(r.what) + (r.key === "old" ? ' <span class="aim-dim">(old browser key "order-inbox")</span>' : "") + (r.test && p.key !== "test" ? ' <span class="aim-dim">(test)</span>' : "") + "</td><td>" + esc(nameOf(r.model)) + '</td><td class="num">' + money(r.usd) + "</td></tr>").join("")
                         + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The first 500 in this order are shown.</div>' : "")
-                        : '<div class="aim-dim">Nothing recorded yet.' + (p.key === "tradeAc" || p.key === "dailyEmail" || p.key === "overdueAc" ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
+                        : '<div class="aim-dim">Nothing recorded yet.' + (/^(tradeAc|overdueAc)(Robot)?$|^dailyEmail$/.test(p.key) ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
             }
             const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : p.tool === "overdueAc" ? "Paid by the Overdue Accounts key saved in this browser (overdue-accounts)." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
             const what = p.tool === "dailyEmail" ? "The dot points the morning email would carry, written from the figures the Daily Snapshot tab holds right now. No email is sent." : p.tool === "overdueAc" ? "The short notes for the top of the overdue email picked on the Overdue Accounts tab (40 or 45 days), written from the accounts as Wiise has them now (they are read first if the tab has not loaded them). No email is sent."
