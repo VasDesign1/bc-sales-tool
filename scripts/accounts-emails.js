@@ -15,9 +15,9 @@
 // tab can never disagree.
 //
 // The overdue rule (Faik, 2026-12-10):
-//   First run: everyone at 40 days gets the warning; everyone already past
-//   45 days is listed in a second email FOR INFORMATION ONLY (the robot
-//   never puts those on hold; accounts receivable deals with them by hand).
+//   First run: everyone at 40 days gets the warning. Accounts already past
+//   45 days that day are LEFT OUT: no email, and the robot never puts them
+//   on hold (accounts receivable deals with them by hand).
 //   After that: an account is warned the day it reaches day 40, and exactly
 //   5 days after ITS warning (next working day if that is a weekend or a
 //   public holiday) it is in the 45-day email. An account is only ever in
@@ -218,7 +218,8 @@ async function overdueMails(M, plan) {
             files: O.workbooksOf(M, mm).map(w => ({ name: isInfo ? w.name.replace("45 days", "past 45 days") : w.name, b64: b64(w.wb) })) });
     };
     await one("40", plan.warn, false);
-    await one("45", plan.info, true);
+    // Accounts already past 45 days on the first run are left out of every email (Faik, 2026-12-10). They are still
+    // noted in the log, so the robot never warns or blocks them; accounts receivable deals with them by hand.
     await one("45", plan.hold, false);
     return mails;
 }
@@ -249,7 +250,7 @@ async function overdueEmail() {
     const M = O.state.model;
     if (!M) throw new Error("The accounts could not be read from Wiise: " + (O.state.err || "no reason given"));
     const plan = overduePlan(M, await spReadJson(LOG_FILE));
-    console.log("  " + M.accounts.length + " accounts with an overdue balance · " + (plan.first ? "FIRST RUN · " : "") + plan.warn.length + " to warn · " + plan.info.length + " past 45 days (information) · " + plan.hold.length + " to put on hold");
+    console.log("  " + M.accounts.length + " accounts with an overdue balance · " + (plan.first ? "FIRST RUN · " : "") + plan.warn.length + " to warn · " + plan.info.length + " already past 45 days (left out) · " + plan.hold.length + " to put on hold");
     const mails = await overdueMails(M, plan);
     if (!mails.length) { console.log("  nothing to send today."); return false; }
     const notBlocked = await blockAccounts(plan.hold);      // before the email that says they are on hold
