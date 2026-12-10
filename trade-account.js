@@ -747,17 +747,19 @@
 
     // The Excel list: everything open (with what to do), the pairs to apply, and the totals per reason.
     function workbookOf(M) {
-        const sheet = (name, head, rows, widths) => { const ws = XLSX.utils.aoa_to_sheet([head].concat(rows)); ws["!cols"] = widths.map(w => ({ wch: w })); if (rows.length) ws["!autofilter"] = { ref: ws["!ref"] }; XLSX.utils.book_append_sheet(wb, ws, name); };
+        const sheet = (name, head, rows, widths, money) => { const ws = XLSX.utils.aoa_to_sheet([head].concat(rows)); ws["!cols"] = widths.map(w => ({ wch: w }));
+            for (const c of money || []) for (let r = 0; ; r++) { const ref = XLSX.utils.encode_cell({ r: r, c: c }), cell = ws[ref]; if (r > XLSX.utils.decode_range(ws["!ref"]).e.r) break; if (cell && cell.t === "n") cell.z = '"$"#,##0.00'; }      // money columns show as $1,234.56 (Faik, 2026-12-10)
+            if (rows.length) ws["!autofilter"] = { ref: ws["!ref"] }; XLSX.utils.book_append_sheet(wb, ws, name); };
         const wb = XLSX.utils.book_new();
         sheet("To do", ["Reason", "Type", "Document", "Posted", "Days", "Branch", "Reference", "Order", "Raised by", "Posted by", "Amount", "Still open", "Past due", "What we know", "Matches with", "Done?"],
             openSorted(M).map(e => [REASONS[e.reason].label, e.type, e.no, fmtDate(e.date), e.days, e.branch, e.ext || e.desc, e.order || e.quote, raisedBy(M, e), e.user, r2(e.amt), r2(e.rem), e.overdue ? "yes" : "", e.why, nosOf(M, e.match).join(", "), ""]),
-            [34, 12, 14, 12, 6, 8, 26, 12, 14, 14, 12, 12, 9, 90, 22, 8]);
+            [34, 12, 14, 12, 6, 8, 26, 12, 14, 14, 14, 14, 9, 90, 22, 8], [10, 11]);
         sheet("Pairs to apply", ["Invoice", "Invoice date", "Invoice still open", "Payment / credit", "Type", "Payment date", "Payment still open", "How sure", "Note", "Done?"],
             pairsOf(M).map(x => [x.inv.no, fmtDate(x.inv.date), r2(x.inv.rem), x.pay.no, x.pay.type, fmtDate(x.pay.date), r2(x.pay.rem), x.sure ? "Names the invoice, order or quote" : "Same amount only: check first", x.inv.why, ""]),
-            [14, 12, 16, 16, 12, 12, 18, 32, 90, 8]);
+            [14, 12, 16, 16, 12, 12, 18, 32, 90, 8], [2, 6]);
         sheet("Totals by reason", ["Reason", "Entries", "Still open", "What it means"],
             byReason(M).map(r => [REASONS[r.k].label, r.n, r.amt, REASONS[r.k].tip]).concat([["Balance now", M.entries.filter(e => e.open).length, r2(M.balance), "Should be $0.00"]]),
-            [40, 9, 14, 110]);
+            [40, 9, 14, 110], [2]);
         return wb;
     }
     const xlsxName = M => "Trade AC " + CUST + " to-do " + M.today + ".xlsx";

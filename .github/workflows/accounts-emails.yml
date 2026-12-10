@@ -1,15 +1,19 @@
 name: accounts-emails
 
-# The two accounts emails (scripts/accounts-emails.js), a few minutes after
-# the Daily Snapshot email:
-#   - Daily Trade A/C 2420 summary, to accounts receivable, every working day
+# The two accounts emails (scripts/accounts-emails.js):
+#   - Daily Trade A/C 2420 summary, to accounts receivable, every working
+#     day, 5 minutes after the Daily Snapshot email. This workflow starts each
+#     time the daily-snapshot-email workflow finishes. Switch: repository
+#     VARIABLE TRADE_AC_EMAIL_LIVE = true.
 #   - Overdue Accounts 40-day warning / 45-day on-hold, to the account
-#     managers, only on days there is something to send
-#
-# Starts by itself each time the daily-snapshot-email workflow finishes. The
-# script then decides: it sends once per working day, only after today's
-# Daily Snapshot email has gone out, and only while the repository VARIABLE
-# ACCOUNTS_EMAILS_LIVE is "true". Every other start ends in seconds.
+#     managers, at 1:00 PM Melbourne, only on days there is something to send.
+#     Started by the outside timer (cloudflare/robot-timer.js, timer=true);
+#     the cron below is the backup (hours are UTC and cover 1 PM in summer and
+#     winter time; the script checks the Melbourne clock). Switch: VARIABLE
+#     OVERDUE_EMAILS_LIVE = true; OVERDUE_BLOCK_LIVE = true lets the 45-day
+#     run set Blocked = All in Wiise.
+# The script sends each at most once per working day. Every other start ends
+# in seconds.
 #
 # Run workflow (by hand): owner_only is ticked by default, so a hand run goes
 # to the owner alone, marked TEST, and records nothing. Untick it only to
@@ -18,6 +22,8 @@ on:
   workflow_run:
     workflows: ["daily-snapshot-email"]
     types: [completed]
+  schedule:
+    - cron: "5,35 2-6 * * 1-5"
   workflow_dispatch:
     inputs:
       which:
@@ -31,6 +37,11 @@ on:
         default: true
       dry_run:
         description: "Build the emails but send nothing"
+        type: boolean
+        required: false
+        default: false
+      timer:
+        description: "Set by the outside timer only: behave as the 1 PM schedule"
         type: boolean
         required: false
         default: false
@@ -64,7 +75,10 @@ jobs:
           BC_REFRESH_TOKEN: ${{ secrets.BC_REFRESH_TOKEN }}
           TRADE_AC_API_KEY: ${{ secrets.TRADE_AC_API_KEY }}
           OVERDUE_API_KEY: ${{ secrets.OVERDUE_API_KEY }}
-          ACCOUNTS_EMAILS_LIVE: ${{ vars.ACCOUNTS_EMAILS_LIVE }}
+          TRADE_AC_EMAIL_LIVE: ${{ vars.TRADE_AC_EMAIL_LIVE }}
+          OVERDUE_EMAILS_LIVE: ${{ vars.OVERDUE_EMAILS_LIVE }}
+          OVERDUE_BLOCK_LIVE: ${{ vars.OVERDUE_BLOCK_LIVE }}
+          FROM_TIMER: ${{ github.event.inputs.timer }}
           WHICH: ${{ github.event.inputs.which }}
           OWNER_ONLY: ${{ github.event.inputs.owner_only }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}

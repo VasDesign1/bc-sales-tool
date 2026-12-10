@@ -230,14 +230,11 @@
             : mm.info ? "Each has an overdue payment that is already past 45 days. Accounts receivable is reviewing these accounts and will place them on hold where the overdue amount stays unpaid."
             : "Each has an overdue payment that has reached 45 days and has been put on hold as of today. Nothing can be shipped or invoiced on these accounts until the overdue amount is paid.";
         // Faik, 2026-12-10: replies go to accounts receivable only, never to him (the email is sent from his mailbox).
-        const replyNote = '<div style="' + FONT + 'font-weight:700;line-height:1.45;">Please reply to accounts receivable only: <a href="mailto:' + AR_MAIL + '" style="color:' + ink + ';">' + AR_MAIL + "</a>. Do not reply to Faik (" + esc(RESTRICTED_NAV_OWNER) + "); this mailbox only sends the email.</div>";
+        const replyNote = '<div style="' + FONT + 'font-weight:700;line-height:1.45;">Please reply to accounts receivable only: <a href="mailto:' + AR_MAIL + '" style="color:' + ink + ';">' + AR_MAIL + "</a>. Do not reply to Faik (" + esc(RESTRICTED_NAV_OWNER) + ").</div>";
         const after = is40 ? "The date each one goes on hold is shown next to it." : "";
         const strike = '<div style="' + FONT + 'font-size:12.5pt;font-weight:700;line-height:1.45;color:#b3261e;">' + esc(key) + "</div>";
-        const ask = is40
-            ? "Account managers: please contact your customers today and arrange payment. If a payment has already been made, send the remittance to accounts receivable so it can be applied before the hold date."
-            : "Account managers: please let your customers know and arrange payment. Once the overdue amount is paid, accounts receivable will release the account.";
         let rows = cardRow(title(is40 ? "Overdue Accounts: 40 Days, On Hold In 5 Days" : mm.info ? "Overdue Accounts: Past 45 Days" : "Overdue Accounts: 45 Days, Now On Hold") + small(esc(fmtDate(M.today)) + " &nbsp;·&nbsp; figures read from Wiise" + (S.at ? " at " + esc(S.at) : ""))
-                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(12) + strike + space(12) + (after ? para(after) + space(10) : "") + para(ask) + space(12) + replyNote)
+                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(12) + strike + space(12) + (after ? para(after) + space(12) : "") + replyNote)
             + gap(20) + '<tr><td bgcolor="' + page + '" style="background-color:' + page + ";border:1px solid " + line + ';padding:0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
             + fig(is40 ? "Accounts at 40 days" : mm.info ? "Accounts past 45 days" : "Accounts put on hold", fmtInt(mm.n), "see the list below") + fig("Total overdue", fmtMoneyFull(mm.total), "on these accounts")
             + fig("Account managers", fmtInt(mm.groups.filter(g => g.code).length), mm.groups.some(g => !g.code) ? plural(mm.groups.find(g => !g.code).accounts.length, "account") + " with no account manager" : "every account has one", true) + "</tr></table></td></tr>";
@@ -266,16 +263,18 @@
         const clean = s => String(s).replace(/[\\\/:*?"<>|\[\]]/g, " ").replace(/\s+/g, " ").trim();
         return mm.groups.map(g => {
             const wb = XLSX.utils.book_new(), used = new Set();
-            const sheet = (name, rows, widths) => { let n = clean(name).slice(0, 31) || "Sheet"; for (let i = 2; used.has(n.toLowerCase()); i++) n = clean(name).slice(0, 28) + " " + i; used.add(n.toLowerCase());
-                const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = widths.map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, n); };
+            const sheet = (name, rows, widths, money) => { let n = clean(name).slice(0, 31) || "Sheet"; for (let i = 2; used.has(n.toLowerCase()); i++) n = clean(name).slice(0, 28) + " " + i; used.add(n.toLowerCase());
+                const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = widths.map(w => ({ wch: w }));
+                for (const c of money || []) for (let r = 0; ; r++) { const ref = XLSX.utils.encode_cell({ r: r, c: c }), cell = ws[ref]; if (r > XLSX.utils.decode_range(ws["!ref"]).e.r) break; if (cell && cell.t === "n") cell.z = '"$"#,##0.00'; }      // money columns show as $1,234.56 (Faik, 2026-12-10)
+                XLSX.utils.book_append_sheet(wb, ws, n); };
             sheet("Summary", [["Overdue accounts: " + mgrName(g)], [(mm.kind === "40" ? "40 days: on hold in 5 days" : "45 days: now on hold") + " · as at " + fmtDate(M.today)], [],
                 ["Account", "Customer", "Blocked now", "Oldest overdue invoice", "Due date", "Days past due", "Day 40 (warning)", "Day 45 (on hold)", "Overdue amount", "Total balance"]]
                 .concat(g.accounts.map(a => [a.no, a.name, a.blocked || "", a.oldest ? a.oldest.no : "", a.oldest ? fmtDate(a.oldest.due) : "", a.days, fmtDate(a.warnDay), fmtDate(a.holdDay), r2(a.overdueBal), r2(a.balance)]))
-                .concat([["Total", "", "", "", "", "", "", "", r2(g.total), r2(g.accounts.reduce((t, a) => t + a.balance, 0))]]), [12, 38, 12, 22, 13, 14, 17, 17, 16, 14]);
+                .concat([["Total", "", "", "", "", "", "", "", r2(g.total), r2(g.accounts.reduce((t, a) => t + a.balance, 0))]]), [12, 38, 12, 22, 13, 14, 17, 17, 16, 14], [8, 9]);
             for (const a of g.accounts) sheet(a.no + " " + a.name, [[a.no + " · " + a.name], ["Overdue balance " + fmtMoneyFull(a.overdueBal) + " · total balance " + fmtMoneyFull(a.balance) + (mm.info ? " · reached day 45 on " : " · on hold " + (mm.kind === "40" ? "from " : "since ")) + fmtDate(a.holdDay)], [],
                 ["Posting date", "Document date", "Document type", "Document no.", "Description", "External document no.", "Branch", "Due date", "Days past due", "Original amount", "Remaining amount"]]
                 .concat(a.entries.map(e => [fmtDate(e.date), e.docDate ? fmtDate(e.docDate) : "", e.type, e.no, e.desc, e.ext, e.branch, fmtDate(e.due), e.days, r2(e.amt), r2(e.rem)]))
-                .concat([["Overdue balance", "", "", "", "", "", "", "", "", "", r2(a.overdueBal)]]), [13, 14, 14, 15, 32, 22, 9, 12, 14, 16, 18]);
+                .concat([["Overdue balance", "", "", "", "", "", "", "", "", "", r2(a.overdueBal)]]), [13, 14, 14, 15, 32, 22, 9, 12, 14, 16, 18], [9, 10]);
             return { name: "Overdue accounts " + (mm.kind === "40" ? "40 days" : "45 days") + " - " + clean(mgrName(g)) + " - " + M.today + ".xlsx", wb };
         });
     }

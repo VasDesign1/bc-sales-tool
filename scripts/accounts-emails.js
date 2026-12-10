@@ -1,13 +1,14 @@
 // ============================================================
-// accounts-emails.js — the two accounts emails, sent by the morning robot
-// a few minutes after the Daily Snapshot email (Faik, 2026-12-10):
+// accounts-emails.js — the two accounts emails, sent by the robot (Faik, 2026-12-10):
 //
 //   1. Daily Trade A/C 2420: the AI action summary with its Excel list, to
-//      accounts receivable. Every working day.
+//      accounts receivable. Every working day, 5 minutes after the Daily
+//      Snapshot email (this workflow starts when that one finishes).
 //   2. Overdue Accounts: the 40-day warning and the 45-day on-hold email,
 //      To the account managers, CC the owner and accounts receivable, with
-//      one Excel file per account manager. Only on days there is something
-//      to send (so about twice a month).
+//      one Excel file per account manager. At 1:00 PM Melbourne, only on
+//      days there is something to send (about the 10th and 15th of a month).
+//      The 45-day run also sets Blocked = All on those customer cards.
 //
 // Both are built by the SAME code the two tabs use (trade-account.js and
 // overdue-accounts.js are loaded here as they are), so the email and the
@@ -24,14 +25,18 @@
 //   and when is kept in SharePoint (overdue-accounts/log.json).
 //   Never: accounts 2420 and 2302, and Salesperson Code CLOSED / INACTIVE.
 //   Popup Notes are added by accounts receivable by hand.
-//   NOT BUILT YET: setting Blocked = All on the customer card (needs
-//   Faik's go; see BLOCK STEP below).
+//   Blocked = All is set on the customer card only for accounts in the
+//   45-day on-hold email, and only while OVERDUE_BLOCK_LIVE is "true".
 //
 // Env:
 //   BC_TENANT, BC_CLIENT_ID, BC_REFRESH_TOKEN   the robot's Microsoft sign-in (Wiise + Graph Mail.Send + Files)
 //   TRADE_AC_API_KEY     Claude key for the Trade A/C summary (required for that email)
 //   OVERDUE_API_KEY      Claude key for the overdue "In Short" notes (optional)
-//   ACCOUNTS_EMAILS_LIVE "true" (a repository VARIABLE) lets the automatic run send. Until then it does nothing.
+//   Repository VARIABLES, each "true" to switch that part on; until then the automatic run leaves it alone:
+//     TRADE_AC_EMAIL_LIVE   the morning Trade A/C email
+//     OVERDUE_EMAILS_LIVE   the 1 PM overdue emails
+//     OVERDUE_BLOCK_LIVE    setting Blocked = All in Wiise on the 45-day run
+//   FROM_TIMER           "true" when the outside timer (cloudflare/robot-timer.js) started the run: treated as the schedule
 //   WHICH                by hand: both | trade | overdue
 //   OWNER_ONLY           by hand: "true" sends to the owner alone, marked TEST, and records nothing
 //   DRY_RUN              by hand: "true" builds everything and sends nothing
@@ -42,11 +47,12 @@
 const fs = require("fs"), path = require("path");
 const REPO = path.join(__dirname, "..");
 const LOCAL = process.argv.indexOf("--local-overdue");
-const BY_HAND = process.env.GITHUB_EVENT_NAME === "workflow_dispatch";
+const EVENT = process.env.GITHUB_EVENT_NAME || "", TIMER = EVENT === "workflow_dispatch" && process.env.FROM_TIMER === "true";
+const BY_HAND = EVENT === "workflow_dispatch" && !TIMER;
 const flag = v => v === "true" || v === "1";
 const OWNER_ONLY = BY_HAND && flag(process.env.OWNER_ONLY), DRY = flag(process.env.DRY_RUN);
 const WHICH = BY_HAND ? ((process.env.WHICH || "both").trim().toLowerCase()) : "both";
-const OVERDUE_START = "2026-12-14";                   // the first overdue emails go out on this day (Faik), not before
+const OVERDUE_FROM = 13 * 60, OVERDUE_TO = 18 * 60;    // the overdue emails go at 1:00 PM Melbourne; a late start still sends until 6 PM
 const WAIT_AFTER_DAILY_MS = 5 * 60 * 1000;            // "about 5 minutes after the Daily Snapshot"
 const HOLD_DAYS = 5;                                  // keep in step with overdue-accounts.js
 const COL = { page: "#f4f1eb", ink: "#2d2a24" };      // the linen theme, as the Daily Snapshot email
@@ -216,6 +222,26 @@ async function overdueMails(M, plan) {
     await one("45", plan.hold, false);
     return mails;
 }
+// Day 45: Blocked = All on the customer card, through the same customers page the tab reads. Only for the accounts
+// in today's 45-day on-hold email. Unblocking is done by hand, never here. Returns the accounts it could not set.
+async function blockAccounts(list) {
+    if (!list.length) return [];
+    if (!flag(process.env.OVERDUE_BLOCK_LIVE) || OWNER_ONLY || DRY) { console.log("  Blocked = All NOT written (" + (OWNER_ONLY || DRY ? "test run" : "OVERDUE_BLOCK_LIVE is not \"true\"") + "): would be set for " + list.map(a => a.no).join(", ")); return OWNER_ONLY || DRY ? [] : list.map(a => a.no); }
+    const base = F.BC_API_URL + "/companies(" + (await F.bcGetCompanyId()) + ")/customers", failed = [];
+    for (const a of list) {
+        try {
+            const H = { Authorization: "Bearer " + await global.bcGetToken() };
+            const r = await fetch(base + "?$filter=" + encodeURIComponent("number eq '" + a.no.replace(/'/g, "''") + "'") + "&$select=id,number,blocked", { headers: H });
+            const c = r.ok ? ((await r.json()).value || [])[0] : null;
+            if (!c || c.number !== a.no) throw new Error("customer not found (HTTP " + r.status + ")");
+            if (c.blocked === "All") { console.log("  " + a.no + " was already Blocked = All."); continue; }
+            const p = await fetch(base + "(" + c.id + ")", { method: "PATCH", headers: Object.assign({ "Content-Type": "application/json", "If-Match": c["@odata.etag"] || "*" }, H), body: JSON.stringify({ blocked: "All" }) });
+            if (!p.ok) throw new Error("HTTP " + p.status + " " + (await p.text()).slice(0, 200));
+            console.log("  " + a.no + " set to Blocked = All (was \"" + String(c.blocked || "").replace(/_x0020_/g, " ").trim() + "\").");
+        } catch (e) { failed.push(a.no); console.error("  " + a.no + " could not be blocked: " + (e && e.message || e)); }
+    }
+    return failed;
+}
 async function overdueEmail() {
     console.log("Overdue Accounts:");
     const O = global.window.overdueAc;
@@ -224,11 +250,12 @@ async function overdueEmail() {
     if (!M) throw new Error("The accounts could not be read from Wiise: " + (O.state.err || "no reason given"));
     const plan = overduePlan(M, await spReadJson(LOG_FILE));
     console.log("  " + M.accounts.length + " accounts with an overdue balance · " + (plan.first ? "FIRST RUN · " : "") + plan.warn.length + " to warn · " + plan.info.length + " past 45 days (information) · " + plan.hold.length + " to put on hold");
-    if (plan.hold.length) console.log("  BLOCK STEP not built yet: Blocked = All must be set by hand for " + plan.hold.map(a => a.no).join(", "));
     const mails = await overdueMails(M, plan);
     if (!mails.length) { console.log("  nothing to send today."); return false; }
+    const notBlocked = await blockAccounts(plan.hold);      // before the email that says they are on hold
     let sent = false;
     for (const m of mails) { if (m.noMail.length) console.log("  no email address for: " + m.noMail.join(", ")); sent = (await send(m)) || sent; }
+    if (notBlocked.length) { process.exitCode = 1; console.error("  BLOCKED = ALL NOT SET for " + notBlocked.join(", ") + ": set it by hand on the customer card."); }
     if (sent && !OWNER_ONLY) {
         for (const m of mails) plan.log.sent.push({ date: M.today, kind: m.kind, accounts: m.n, total: m.total });
         await spWriteJson(LOG_FILE, plan.log);
@@ -239,9 +266,9 @@ async function overdueEmail() {
 
 // ---------- run ----------
 function melbourneNow() {
-    const parts = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" }).formatToParts(new Date());
+    const parts = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
     const g = t => parts.find(x => x.type === t).value;
-    return { date: g("year") + "-" + g("month") + "-" + g("day"), weekday: g("weekday") };
+    return { date: g("year") + "-" + g("month") + "-" + g("day"), weekday: g("weekday"), minutes: (parseInt(g("hour"), 10) % 24) * 60 + parseInt(g("minute"), 10) };
 }
 function loadTabs() {
     global.XLSX = require("xlsx");
@@ -266,15 +293,20 @@ async function main() {
     const mel = melbourneNow();
     let doTrade = WHICH !== "overdue", doOverdue = WHICH !== "trade", note = null;
     if (!BY_HAND) {
-        if (!flag(process.env.ACCOUNTS_EMAILS_LIVE)) { console.log("Not switched on yet (repository variable ACCOUNTS_EMAILS_LIVE is not \"true\"): nothing to do."); return; }
+        // Started by the Daily Snapshot workflow finishing = the morning Trade A/C email; started by the clock (the
+        // outside timer or GitHub's schedule) = the 1 PM overdue emails.
+        const morning = EVENT === "workflow_run";
+        doTrade = morning && flag(process.env.TRADE_AC_EMAIL_LIVE); doOverdue = !morning && flag(process.env.OVERDUE_EMAILS_LIVE);
+        if (!doTrade && !doOverdue) { console.log("Not switched on (repository variable " + (morning ? "TRADE_AC_EMAIL_LIVE" : "OVERDUE_EMAILS_LIVE") + " is not \"true\"): nothing to do."); return; }
         if (dayOff(mel.date)) { console.log("Not a working day in Melbourne: no emails."); return; }
-        const daily = await spReadJson(DAILY_NOTE);
-        if (!daily || daily.date !== mel.date) { console.log("Today's Daily Snapshot email has not gone out yet: waiting for a later run."); return; }
+        if (doOverdue && (mel.minutes < OVERDUE_FROM || mel.minutes >= OVERDUE_TO)) { console.log("Not 1 PM in Melbourne yet (or past 6 PM): nothing to do."); return; }
+        const daily = doTrade ? await spReadJson(DAILY_NOTE) : null;
+        if (doTrade && (!daily || daily.date !== mel.date)) { console.log("Today's Daily Snapshot email has not gone out yet: waiting for a later run."); return; }
         note = await spReadJson(SENT_NOTE); if (!note || note.date !== mel.date) note = { date: mel.date };
-        doTrade = !note.trade; doOverdue = !note.overdue && mel.date >= OVERDUE_START;
-        if (!doTrade && !doOverdue) { console.log("Today's accounts emails are already done: nothing to do."); return; }
-        const wait = new Date(daily.sentAtUtc || 0).getTime() + WAIT_AFTER_DAILY_MS - Date.now();
-        if (wait > 0 && wait <= WAIT_AFTER_DAILY_MS) { console.log("Waiting " + Math.round(wait / 1000) + " s so the emails follow the Daily Snapshot by 5 minutes."); await sleep(wait); }
+        doTrade = doTrade && !note.trade; doOverdue = doOverdue && !note.overdue;
+        if (!doTrade && !doOverdue) { console.log("Already done today: nothing to do."); return; }
+        const wait = doTrade ? new Date(daily.sentAtUtc || 0).getTime() + WAIT_AFTER_DAILY_MS - Date.now() : 0;
+        if (wait > 0 && wait <= WAIT_AFTER_DAILY_MS) { console.log("Waiting " + Math.round(wait / 1000) + " s so the email follows the Daily Snapshot by 5 minutes."); await sleep(wait); }
     }
     setUpAi(); loadTabs();
     const failed = [];
@@ -286,7 +318,7 @@ async function main() {
     await run("trade", doTrade, tradeEmail);
     await run("overdue", doOverdue, overdueEmail);
     await saveUsage();
-    if (failed.length) process.exit(1);
+    if (failed.length) process.exitCode = 1;
 }
 if (require.main === module) main().catch(e => { console.error("ACCOUNTS EMAILS FAILED: " + (e && e.stack || e)); process.exit(1); });
 module.exports = { overduePlan };

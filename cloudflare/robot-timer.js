@@ -17,6 +17,7 @@ const OWNER = "VasDesign1";
 const SALES = { repo: "bc-sales-tool", workflow: "snapshot.yml", ref: "main" };
 const FORECAST = { repo: "forecast-tool", workflow: "snapshot.yml", ref: "master" };
 const EMAIL = { repo: "bc-sales-tool", workflow: "daily-email.yml", ref: "main", weekdaysOnly: true };
+const OVERDUE = { repo: "bc-sales-tool", workflow: "accounts-emails.yml", ref: "main", weekdaysOnly: true };   // the 1 PM overdue accounts emails
 
 const TIMETABLE = {
     // Morning snapshot (slot due 5:00), with two retries that do nothing if it is already there
@@ -28,6 +29,8 @@ const TIMETABLE = {
     // Midday snapshot (slot due 11:00)
     "11:00": [SALES], "11:10": [FORECAST],
     "11:30": [SALES], "11:40": [FORECAST],
+    // Overdue accounts emails: 1:00 PM; the later two only act if the earlier one did not send
+    "13:00": [OVERDUE], "13:15": [OVERDUE], "13:30": [OVERDUE],
     // Evening snapshot (slot due 17:00)
     "17:00": [SALES], "17:10": [FORECAST],
     "17:30": [SALES], "17:40": [FORECAST],
