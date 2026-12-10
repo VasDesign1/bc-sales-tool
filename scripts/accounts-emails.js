@@ -53,6 +53,8 @@ const flag = v => v === "true" || v === "1";
 const OWNER_ONLY = BY_HAND && flag(process.env.OWNER_ONLY), DRY = flag(process.env.DRY_RUN);
 const WHICH = BY_HAND ? ((process.env.WHICH || "both").trim().toLowerCase()) : "both";
 const OVERDUE_FROM = 13 * 60, OVERDUE_TO = 18 * 60;    // the overdue emails go at 1:00 PM Melbourne (Faik, 2026-12-10); a late start still sends until 6 PM
+const TRADE_TO = 12 * 60;                             // the Trade A/C email is a morning email: never sent after noon Melbourne (Faik, 2026-12-11)
+const TRADE_RETRY_MS = 5 * 60 * 1000;                 // a failed Trade A/C email gets one more try after 5 minutes, then the day is cut off
 const WAIT_AFTER_DAILY_MS = 5 * 60 * 1000;            // "about 5 minutes after the Daily Snapshot"
 const HOLD_DAYS = 5;                                  // keep in step with overdue-accounts.js
 const COL = { page: "#f4f1eb", ink: "#2d2a24" };      // the linen theme, as the Daily Snapshot email
@@ -308,6 +310,7 @@ async function main() {
         if (!doTrade && !doOverdue) { console.log("Not switched on (repository variable " + (morning ? "TRADE_AC_EMAIL_LIVE" : "OVERDUE_EMAILS_LIVE") + " is not \"true\"): nothing to do."); return; }
         if (dayOff(mel.date)) { console.log("Not a working day in Melbourne: no emails."); return; }
         if (doOverdue && (mel.minutes < OVERDUE_FROM || mel.minutes >= OVERDUE_TO)) { console.log("Not 1 PM in Melbourne yet (or past 6 PM): nothing to do."); return; }
+        if (doTrade && mel.minutes >= TRADE_TO) { console.log("Past noon in Melbourne: the Trade A/C email only goes in the morning, nothing to do."); return; }
         const daily = doTrade ? await spReadJson(DAILY_NOTE) : null;
         if (doTrade && (!daily || daily.date !== mel.date)) { console.log("Today's Daily Snapshot email has not gone out yet: waiting for a later run."); return; }
         note = await spReadJson(SENT_NOTE); if (!note || note.date !== mel.date) note = { date: mel.date };
@@ -323,7 +326,22 @@ async function main() {
         try { await f(); if (note && !DRY) { note[name] = new Date().toISOString(); await spWriteJson(SENT_NOTE, note); } }
         catch (e) { failed.push(name); console.error(name.toUpperCase() + " EMAIL FAILED: " + (e && e.message || e)); }
     };
-    await run("trade", doTrade, tradeEmail);
+    // The automatic Trade A/C email: if it does not go, one more try 5 minutes later, then nothing more that day
+    // (Faik, 2026-12-11). The day is marked as given up so later starts leave it alone.
+    const tradeWithRetry = async () => {
+        try { return await tradeEmail(); }
+        catch (e) {
+            if (!note) throw e;
+            console.error("TRADE EMAIL FAILED: " + (e && e.message || e) + " · trying once more in 5 minutes.");
+            await sleep(TRADE_RETRY_MS);
+            try { return await tradeEmail(); }
+            catch (e2) {
+                if (!DRY) { try { note.trade = "gave up " + new Date().toISOString(); await spWriteJson(SENT_NOTE, note); } catch (e3) { console.error("  the give-up note could not be saved: " + (e3 && e3.message || e3)); } }
+                throw e2;
+            }
+        }
+    };
+    await run("trade", doTrade, tradeWithRetry);
     await run("overdue", doOverdue, overdueEmail);
     await saveUsage();
     if (failed.length) process.exitCode = 1;
