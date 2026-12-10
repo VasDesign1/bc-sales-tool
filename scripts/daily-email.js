@@ -95,6 +95,10 @@ async function spReadJson(p) {
 }
 const SLOT_LABEL = { "0500": "Morning", "1100": "Midday", "1700": "Evening" };   // keep in step with SLOTS in snapshot.js
 const SENT_NOTE = "/snapshots/daily-email.sent.json";
+// Christmas shutdown (Faik, 2026-12-10): closed from Thu 24 Dec 2026, reopening Mon 4 Jan 2027. No scheduled email on
+// these days; a run by hand still sends. Add each year's dates as [first closed day, last closed day], and keep in
+// step with SHUTDOWNS in accounts-emails.js.
+const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
 function melbourneNow() {
     const parts = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", year: "numeric", month: "2-digit", day: "2-digit",
         hour: "2-digit", minute: "2-digit", weekday: "short", hourCycle: "h23" }).formatToParts(new Date());
@@ -134,6 +138,7 @@ async function chooseSnapshot() {
     }
     const mel = melbourneNow();
     if (mel.weekday === "Sat" || mel.weekday === "Sun") { console.log("Weekend in Melbourne — no email."); return null; }
+    if (SHUTDOWNS.some(r => mel.date >= r[0] && mel.date <= r[1])) { console.log("Christmas shutdown — no email."); return null; }
     if (mel.minutes < WINDOW_FROM || mel.minutes >= WINDOW_TO) { console.log("Outside the morning window — nothing to do."); return null; }
     const note = await spReadJson(SP_CONFIG.folder + SENT_NOTE);
     if (note && note.date === mel.date) { console.log("Today's email already went out (" + (SLOT_LABEL[note.slot] || note.slot) + " snapshot) — nothing to do."); return null; }
