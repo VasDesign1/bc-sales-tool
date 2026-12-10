@@ -550,7 +550,7 @@
         [/^stage$/i, on(OA, 'Stage', 'Where the account is: before day 40, day 40 (warning), day 45 (on hold), left out (never put on hold), or credit only.')]
     );
     HEADS.unshift(
-        [/^ai action summary$/i, on(TA, 'AI action summary', 'A to-do list for accounts written by AI from the figures on this page: which payments to apply to which invoices, which invoices to chase, what money is sitting on the account. It can be emailed with an Excel list attached. Nothing is changed in Wiise.')],
+        [/^ai action summary$/i, on(TA, 'AI action summary', 'A to-do list for accounts written by AI from the figures on this page: which payments to apply to which invoices, which invoices to chase, what money is sitting on the account. It can be emailed with an Excel list attached. Since 11 Dec 2026 the robot also sends it to accounts receivable every working morning, about 5 minutes after the Daily Snapshot email. Nothing is changed in Wiise.')],
         [/^open entries$/i, on(TA, 'Open entries', 'Every entry still open on the account, with the likely reason. Click a row to see its story.')],
         [/^full history$/i, on(TA, 'Full history', 'Every entry on the account since it started, open and settled, and what each was settled with.')],
         [/^email draft$/i, on(OA, 'Email draft', 'The email as it would be sent: one email to all account managers, each with their accounts and total, and one Excel file per account manager. Pick the 40-day or 45-day email and which accounts it covers. From this tab it goes only to the addresses you type.')],
