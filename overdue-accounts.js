@@ -12,7 +12,9 @@
      actually used.
      Account manager = the Salesperson Code on the customer card.
 
-   THIS IS THE TEST BUILD. Nothing runs by itself and NOTHING IS WRITTEN
+   LIVE since 2026-12-10: the robot (scripts/accounts-emails.js) sends the emails at 1 PM
+   and sets Blocked = All on day 45. THIS TAB itself sends only to the box and writes nothing.
+   (Old note, true of the tab only:) Nothing runs by itself and NOTHING IS WRITTEN
    TO WIISE: no account is blocked, no Popup Note is added. The tab shows
    the list, drafts the day-40 and day-45 emails (one email for all account
    managers, one Excel file per manager with a sheet per account) and sends
@@ -184,7 +186,7 @@
     }
 
     // ---------------------------------------------------------------
-    // The emails (drafted here; sent only to the box while this is the test build)
+    // The emails (drafted here; from this tab they go only to the addresses in the box. The robot sends the real ones.)
     // ---------------------------------------------------------------
     const AI_KEY = "bcstOverdueAiKey", AI_TO = "bcstOverdueSendTo", AI_MODEL = "claude-opus-5-5", AI_SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
     const AI = { busy: "", err: "", note: "", notes: null, notesFor: "", keyEdit: false, drawn: null, to: (() => { try { return localStorage.getItem(AI_TO); } catch (e) { return null; } })() };
@@ -347,7 +349,7 @@
         const M = S.model, mm = mailOf(M, S.mail.kind, S.mail.scope), files = workbooksOf(M, mm);
         const msg = { message: { subject: subjectOf(M, mm), body: { contentType: "HTML", content: emailDoc(mailHtml(M, mm, AI.notesFor === mailKey() ? AI.notes : null, pageColours())) },
             replyTo: [{ emailAddress: { address: AR_MAIL } }],
-            toRecipients: to.ok.map(a => ({ emailAddress: { address: a } })),      // TEST BUILD: only the addresses in the box. The account managers are not emailed from here.
+            toRecipients: to.ok.map(a => ({ emailAddress: { address: a } })),      // from this tab: only the addresses in the box. The robot emails the account managers.
             attachments: files.map(f => ({ "@odata.type": "#microsoft.graph.fileAttachment", name: f.name, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(f.wb, { type: "base64", bookType: "xlsx" }) })) }, saveToSentItems: true };
         const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
         if (!r.ok) { let t = ""; try { t = ((await r.json()).error || {}).message || ""; } catch (e) { } throw new Error("Outlook refused the email (" + r.status + "). " + t); }
@@ -388,8 +390,8 @@
         else row2 += '<button type="button" class="more-btn" data-oa-ai="notes"' + (mm && mm.n && !AI.busy ? "" : " disabled") + ' title="Have the AI add three to five short points at the top of the email, written from the figures in the draft">' + (AI.busy === "notes" ? "Writing…" : hasNotes ? "Write the AI notes again" : "Add AI notes") + "</button>"
             + (hasNotes ? '<button type="button" class="more-btn" data-oa-ai="nonotes"' + dis + ">Take the notes out</button>" : "")
             + '<button type="button" class="more-btn" data-oa-ai="change"' + (AI.busy ? " disabled" : "") + ' title="Key ending …' + escapeAttr(key.slice(-4)) + ', kept only in this browser">Change key</button><button type="button" class="more-btn" data-oa-ai="remove"' + (AI.busy ? " disabled" : "") + ">Remove key</button>";
-        let body = '<div class="ta-note" style="margin:0 0 10px;"><b>Test build.</b> Nothing is sent by itself, and nothing is changed in Wiise: no account is blocked and no Popup Note is added from here. The draft goes only to the addresses in the box.</div>';
-        if (mm) body += '<div class="oa-live"><b>When this is live</b> the email will go To: ' + (mm.to.length ? esc(mm.to.join(", ")) : "<i>nobody yet</i>") + " &nbsp;·&nbsp; CC: " + esc([...new Set([RESTRICTED_NAV_OWNER, AR_MAIL])].join(", "))
+        let body = '<div class="ta-note" style="margin:0 0 10px;"><b>Live since 10 Dec 2026.</b> The robot sends these emails by itself at 1:00 PM on the day accounts reach day 40, and 5 days later sends the 45-day email and sets Blocked = All on those accounts in Wiise. This panel is for looking and for sending yourself a copy: from here a draft goes only to the addresses in the box, and nothing is changed in Wiise.</div>';
+        if (mm) body += '<div class="oa-live"><b>The robot sends it</b> To: ' + esc([...new Set(mm.to.concat((M.sp("DW") || {}).email || []))].join(", ")) + " &nbsp;·&nbsp; CC: " + esc([...new Set([RESTRICTED_NAV_OWNER, AR_MAIL])].join(", "))
             + (mm.noMail.length ? '<br><span class="oa-bad">No email address for: ' + esc(mm.noMail.map(mgrName).join(", ")) + ". They are flagged in the email and get their own Excel file.</span>" : "")
             + (mm.groups.some(g => g.sp && g.sp.guessed) ? '<br><span class="ta-dim">Worked out from the name, not on the Wiise card: ' + esc(mm.groups.filter(g => g.sp && g.sp.guessed).map(g => g.sp.email).join(", ")) + ".</span>" : "")
             + "<br>Subject: " + esc(subjectOf(M, mm)) + " &nbsp;·&nbsp; Attachments: " + plural(mm.groups.length, "Excel file") + "</div>";
