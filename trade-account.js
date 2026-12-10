@@ -746,6 +746,10 @@
     }
     const xlsxName = M => "Trade AC " + CUST + " to-do " + M.today + ".xlsx";
 
+    // Same shape as the Daily Snapshot subject, every word starting with a capital (Faik, 2026-12-10):
+    // "Daily Trade A/C 2420 · Thu, 10 Dec · What To Do · Balance $7,469.89"
+    const subjectOf = M => { const d = new Date(M.today + "T00:00:00Z"), p = o => d.toLocaleDateString("en-AU", Object.assign({ timeZone: "UTC" }, o));
+        return "Daily Trade A/C " + CUST + " · " + p({ weekday: "short" }) + ", " + d.getUTCDate() + " " + p({ month: "short" }) + " · What To Do · Balance " + fmtMoneyFull(M.balance); };
     async function emailSummary() {
         const me = myMail();
         if (!me) throw new Error("You are not signed in.");
@@ -756,7 +760,7 @@
         let token;      // first, while the click still counts for the one-off "send mail as you" approval window
         try { token = (await bcMsalInstance.acquireTokenSilent({ scopes, account: acc })).accessToken; } catch (e) { token = (await bcMsalInstance.acquireTokenPopup({ scopes, account: acc })).accessToken; }
         const M = S.model;
-        const msg = { message: { subject: "Trade A/C " + CUST + ": what to do, " + fmtDate(M.today) + " (balance " + fmtMoneyFull(M.balance) + ")",
+        const msg = { message: { subject: subjectOf(M),
             body: { contentType: "HTML", content: emailDoc(summaryHtml(M, AI.out, AI.chk, AI.at, pageColours())) },
             toRecipients: also.ok.map(a => ({ emailAddress: { address: a } })),      // only the addresses in the box next to the button
             attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: xlsxName(M), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(workbookOf(M), { type: "base64", bookType: "xlsx" }) }] }, saveToSentItems: true };
