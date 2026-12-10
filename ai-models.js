@@ -175,8 +175,8 @@
         // ==================================================================
         // The accounts robot (scripts/accounts-emails.js) has its own two keys in GitHub. Each gets its own row, right under
         // the tab it writes for; it has no model of its own (it runs the model picked for that tab). Faik, 2026-12-10.
-        const ROBOT_KEYS = { tradeAc: { id: "tradeAcRobot", name: "Trade A/C 2420 summary (robot)", key: "trade-ac-2420-robot", where: "GitHub secret TRADE_AC_API_KEY (accounts robot, every working morning)", same: "tradeAc" },
-            overdueAc: { id: "overdueAcRobot", name: "Overdue Accounts email notes (robot)", key: "overdue-accounts-robot", where: "GitHub secret OVERDUE_API_KEY (accounts robot, 1 PM on overdue email days)", same: "overdueAc" } };
+        const ROBOT_KEYS = { tradeAc: { id: "tradeAcRobot", name: "Trade A/C 2420 (robot)", key: "trade-ac-2420-robot", where: "GitHub secret (accounts robot, every working morning)", same: "tradeAc" },
+            overdueAc: { id: "overdueAcRobot", name: "Overdue Accounts (robot)", key: "overdue-accounts-robot", where: "GitHub secret (accounts robot, 1 PM on overdue days)", same: "overdueAc" } };
         const KEYS = [].concat.apply([], TOOLS.map(t => [{ id: t.id, tool: t }].concat(ROBOT_KEYS[t.id] || []))).concat([{ id: "test", name: "Test key", key: "sales-tool-test-browser", where: "Your browser (the \"AI: my test key\" switch)" }]);
         const UI = { open: false, sort: { main: null, hist: { col: "ts", dir: -1 } }, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "" };
         const month = () => new Date().toISOString().slice(0, 7);      // calendar month, UTC, as the Claude Console counts
@@ -269,7 +269,7 @@
             + "#aimCard{background:var(--aim-bg);color:var(--aim-ink);width:min(1560px,96vw);max-height:94vh;overflow:auto;border-radius:12px;border:1px solid var(--aim-line);box-shadow:0 18px 60px rgba(0,0,0,.4);padding:20px 24px 24px;font-size:13.5px;line-height:1.45;}"
             + "#aimCard h3{margin:0;font-size:18px;}#aimCard h4{margin:22px 0 8px;font-size:14.5px;}#aimCard .aim-dim{opacity:.72;font-size:12.5px;}"
             + "#aimCard table.aim-t{width:100%;border-collapse:collapse;margin-top:14px;}#aimCard table.aim-t th{position:static !important;opacity:1 !important;background:var(--aim-head) !important;color:var(--aim-dim) !important;text-align:left;font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;padding:7px 10px;border-bottom:1px solid var(--aim-line);}"
-            + "#aimCard table.aim-t td{padding:9px 10px;border-bottom:1px solid var(--aim-line);vertical-align:top;}#aimCard table.aim-t td.num,#aimCard table.aim-t th.num{text-align:right;white-space:nowrap;}"
+            + "#aimCard table.aim-t td{padding:9px 10px;border-bottom:1px solid var(--aim-line);vertical-align:top;white-space:normal;}#aimCard table.aim-t td code{white-space:nowrap;}#aimCard table.aim-t td.num,#aimCard table.aim-t th.num{text-align:right;white-space:nowrap;}"
             + "#aimCard code{font-family:Consolas,Menlo,monospace;font-size:12.5px;background:var(--aim-soft);padding:1px 6px;border-radius:5px;}"
             + "#aimCard button,#aimCard select,#aimCard input[type=password]{font:inherit;font-size:12.5px;color:var(--aim-ink);background:var(--aim-soft);border:1px solid var(--aim-line);border-radius:7px;padding:5px 10px;}"
             + "#aimCard button{cursor:pointer;font-weight:600;}#aimCard button:hover:not(:disabled){filter:brightness(1.08);}#aimCard button:disabled{opacity:.5;cursor:default;}#aimCard button.go{background:var(--aim-ink);color:var(--aim-bg);border-color:var(--aim-ink);}"
