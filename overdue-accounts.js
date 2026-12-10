@@ -389,7 +389,10 @@
             + "<br>Subject: " + esc(subjectOf(M, mm)) + " &nbsp;·&nbsp; Attachments: " + plural(mm.groups.length, "Excel file") + "</div>";
         if (AI.err) body += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
         if (AI.note) body += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
-        if (mm) body += '<div class="oa-prev">' + mailHtml(M, mm, hasNotes ? AI.notes : null, pageColours()) + "</div>";
+        // The draft is shown in its own frame, so the page's own table and theme styles cannot touch it: what is on
+        // screen is exactly the email that gets sent.
+        if (mm) body += '<iframe class="oa-prev" title="Email draft" srcdoc="' + emailDoc(mailHtml(M, mm, hasNotes ? AI.notes : null, pageColours())).replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+            + '" onload="try{this.style.height=Math.min(900,this.contentDocument.documentElement.scrollHeight+2)+String.fromCharCode(112,120)}catch(e){}"></iframe>';
         const h = '<div class="panel"><div class="panel-header oa-bar"><h2>Email draft</h2><div class="meta">' + (mm ? plural(mm.n, "account") + " · " + esc(fmtMoneyFull(mm.total)) : "") + '</div><div class="oa-ctl">' + ctl + "</div></div>"
             + '<div class="panel-header oa-bar">' + row2 + '</div><div class="oa-body">' + body + "</div></div>";
         if (h !== AI.drawn) { box.innerHTML = h; AI.drawn = h; }      // only redraw on a real change, so what is being typed is not wiped
@@ -412,8 +415,7 @@
         #oaRoot .oa-bar input[type=text] { width:270px; max-width:100%; } #oaRoot .oa-bar input[type=password] { width:300px; max-width:100%; }
         #oaRoot .oa-body { padding:12px 18px 16px; font-size:12.5px; }
         #oaRoot .oa-live { line-height:1.6; }
-        #oaRoot .oa-prev { margin-top:12px; max-height:640px; overflow:auto; border:1px solid rgba(128,128,128,.3); }
-        #oaRoot .oa-prev td, #oaRoot .oa-prev div { white-space:normal; overflow-wrap:anywhere; }
+        #oaRoot iframe.oa-prev { display:block; width:100%; height:640px; margin-top:12px; border:1px solid rgba(128,128,128,.3); background:#fff; }
         #oaRoot .kpi-row.oa-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
         @media (max-width: 1300px) { #oaRoot .kpi-row.oa-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
         #oaRoot .oa-tiles .kpi { cursor:pointer; } #oaRoot .oa-tiles.has-pick .kpi:not(.active) { opacity:.5; } #oaRoot .oa-tiles .kpi.active { outline:3px solid #ffd54f; outline-offset:1px; }
