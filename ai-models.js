@@ -248,7 +248,7 @@
         const CSS = "#aimWrap{position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.45);display:none;align-items:flex-start;justify-content:center;padding:3vh 2vw;}#aimWrap.on{display:flex;}"
             + "#aimCard{background:var(--aim-bg);color:var(--aim-ink);width:min(1560px,96vw);max-height:94vh;overflow:auto;border-radius:12px;border:1px solid var(--aim-line);box-shadow:0 18px 60px rgba(0,0,0,.4);padding:20px 24px 24px;font-size:13.5px;line-height:1.45;}"
             + "#aimCard h3{margin:0;font-size:18px;}#aimCard h4{margin:22px 0 8px;font-size:14.5px;}#aimCard .aim-dim{opacity:.72;font-size:12.5px;}"
-            + "#aimCard table.aim-t{width:100%;border-collapse:collapse;margin-top:14px;}#aimCard table.aim-t th{text-align:left;font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;opacity:.7;padding:6px 10px;border-bottom:1px solid var(--aim-line);}"
+            + "#aimCard table.aim-t{width:100%;border-collapse:collapse;margin-top:14px;}#aimCard table.aim-t th{position:static !important;opacity:1 !important;background:var(--aim-head) !important;color:var(--aim-dim) !important;text-align:left;font-size:11.5px;letter-spacing:.5px;text-transform:uppercase;padding:7px 10px;border-bottom:1px solid var(--aim-line);}"
             + "#aimCard table.aim-t td{padding:9px 10px;border-bottom:1px solid var(--aim-line);vertical-align:top;}#aimCard table.aim-t td.num,#aimCard table.aim-t th.num{text-align:right;white-space:nowrap;}"
             + "#aimCard code{font-family:Consolas,Menlo,monospace;font-size:12.5px;background:var(--aim-soft);padding:1px 6px;border-radius:5px;}"
             + "#aimCard button,#aimCard select,#aimCard input[type=password]{font:inherit;font-size:12.5px;color:var(--aim-ink);background:var(--aim-soft);border:1px solid var(--aim-line);border-radius:7px;padding:5px 10px;}"
@@ -258,7 +258,8 @@
             + "#aimCard .aim-col-h{padding:9px 14px;background:var(--aim-soft);font-weight:700;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline;}#aimCard .aim-col-h span{font-weight:400;opacity:.8;font-size:12.5px;}"
             + "#aimCard .aim-col-b{padding:12px 14px;overflow:auto;max-height:64vh;}#aimCard ul.aim-points{margin:0;padding-left:22px;}#aimCard ul.aim-points li{margin:0 0 7px;}"
             + "#aimCard .aim-pick{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:4px 0 14px;}#aimCard .aim-pick label{display:inline-flex;gap:5px;align-items:center;cursor:pointer;}"
-            + "#aimCard .aim-hist{max-height:56vh;overflow:auto;border:1px solid var(--aim-line);border-radius:10px;}#aimCard .aim-hist table.aim-t{margin-top:0;}#aimCard .aim-hist th{position:sticky;top:0;background:var(--aim-bg);opacity:1;}";
+            + "#aimCard .aim-hist{max-height:56vh;overflow:auto;border:1px solid var(--aim-line);border-radius:10px;}#aimCard .aim-hist table.aim-t{margin-top:0;border-collapse:separate;border-spacing:0;}#aimCard .aim-hist table.aim-t th{position:sticky !important;top:0 !important;z-index:3;box-shadow:0 1px 0 var(--aim-line);}"
+            + "#aimCard .aim-pane-x{float:right;margin-top:-3px;}";
         function wrap() {
             let w = document.getElementById("aimWrap");
             if (!w) {
@@ -276,7 +277,7 @@
             const mix = (a, b, t) => "#" + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, "0")).join("");
             let bg = "#ffffff", ink = "#1f2430";
             try { const cs = getComputedStyle(document.body); bg = hex(cs.backgroundColor, bg); ink = hex(cs.color, ink); } catch (e) {}
-            w.style.setProperty("--aim-bg", bg); w.style.setProperty("--aim-ink", ink); w.style.setProperty("--aim-line", mix(bg, ink, 0.24)); w.style.setProperty("--aim-soft", mix(bg, ink, 0.08));
+            w.style.setProperty("--aim-bg", bg); w.style.setProperty("--aim-ink", ink); w.style.setProperty("--aim-line", mix(bg, ink, 0.24)); w.style.setProperty("--aim-soft", mix(bg, ink, 0.08)); w.style.setProperty("--aim-head", mix(bg, ink, 0.05)); w.style.setProperty("--aim-dim", mix(ink, bg, 0.32));
         }
         function costCell(k) {
             if (!UI.hist) return UI.histErr ? '<span class="aim-bad" title="' + esc(UI.histErr) + '">not read</span>' : '<span class="aim-dim">reading…</span>';
@@ -303,7 +304,7 @@
                 const t = k.tool;
                 h += "<tr><td><strong>" + esc(t ? t.name : k.name) + "</strong></td><td><code>" + esc(t ? t.key : k.key) + "</code></td><td>" + esc(t ? t.where : k.where) + (keyState(k) ? "<div>" + keyState(k) + "</div>" : "") + "</td>"
                     + "<td>" + (t ? sel(t) : '<span class="aim-dim">The model of the tab it is switched on in</span>') + '</td><td class="num">' + costCell(k) + "</td>"
-                    + '<td style="white-space:nowrap;"><button type="button" data-aim="hist" data-key="' + k.id + '">History</button>' + (t && t.test ? ' <button type="button" class="go" data-aim="test" data-key="' + k.id + '">Test</button>' : "")
+                    + '<td style="white-space:nowrap;"><button type="button" data-aim="hist" data-key="' + k.id + '">' + (UI.pane && UI.pane.kind === "hist" && UI.pane.key === k.id ? "Hide history" : "History") + "</button>" + (t && t.test ? ' <button type="button" class="go" data-aim="test" data-key="' + k.id + '">Test</button>' : "")
                     + (k.id === "test" ? ' <button type="button" data-aim="keyEdit">' + (testKey ? "Change key" : "Set key") + "</button>" : "") + "</td></tr>";
                 if (k.id === "test" && UI.keyEdit) h += '<tr><td></td><td colspan="5"><input type="password" id="aimKey" autocomplete="new-password" spellcheck="false" placeholder="Paste the test key here: sk-ant-…" style="width:320px;"> <button type="button" class="go" data-aim="keySave">Save</button>'
                     + (testKey ? ' <button type="button" data-aim="keyRemove">Remove key</button>' : "") + ' <button type="button" data-aim="keyCancel">Cancel</button>' + (UI.keyMsg ? ' <span class="aim-bad">' + esc(UI.keyMsg) + "</span>" : "")
@@ -318,10 +319,11 @@
         function paneHtml() {
             const p = UI.pane; if (!p) return "";
             const k = KEYS.find(x => x.id === p.key), label = k.tool ? k.tool.name : k.name;
+            const shut = '<button type="button" class="aim-pane-x" data-aim="paneClose" title="Put this away again">Close ✕</button>';
             if (p.kind === "hist") {
-                if (!UI.hist) return "<h4>History: " + esc(label) + '</h4><div class="aim-dim">' + (UI.histErr ? "The history could not be read: " + esc(UI.histErr) : "Reading…") + "</div>";
+                if (!UI.hist) return shut + "<h4>History: " + esc(label) + '</h4><div class="aim-dim">' + (UI.histErr ? "The history could not be read: " + esc(UI.histErr) : "Reading…") + "</div>";
                 const rows = rowsOf(p.key).concat(p.key === "orderInbox" ? rowsOf("old") : []).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-                return "<h4>History: " + esc(label) + ' <span class="aim-dim" style="font-weight:400;">' + rows.length + (rows.length === 1 ? " record" : " records") + " · " + money(sum(rows)) + " in all</span></h4>"
+                return shut + "<h4>History: " + esc(label) + ' <span class="aim-dim" style="font-weight:400;">' + rows.length + (rows.length === 1 ? " record" : " records") + " · " + money(sum(rows)) + " in all</span></h4>"
                     + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr><th>When</th><th>By</th><th>What</th><th>Model</th><th class="num">Cost</th></tr></thead><tbody>'
                         + rows.slice(0, 500).map(r => "<tr><td style=\"white-space:nowrap;\">" + esc(when(r.ts)) + "</td><td>" + esc(who(r.who)) + "</td><td>" + esc(r.what) + (r.key === "old" ? ' <span class="aim-dim">(old browser key "order-inbox")</span>' : "") + (r.test && p.key !== "test" ? ' <span class="aim-dim">(test)</span>' : "") + "</td><td>" + esc(nameOf(r.model)) + '</td><td class="num">' + money(r.usd) + "</td></tr>").join("")
                         + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The newest 500 are shown.</div>' : "")
@@ -329,7 +331,7 @@
             }
             const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
             const what = p.tool === "dailyEmail" ? "The dot points the morning email would carry, written from the figures the Daily Snapshot tab holds right now. No email is sent." : "The action summary, written from the account as Wiise has it now (it is read first if the tab has not loaded it). No email is sent.";
-            let h = "<h4>Test: " + esc(label) + '</h4><div class="aim-dim">' + what + " " + pays + " The live model is not changed.</div>"
+            let h = shut + "<h4>Test: " + esc(label) + '</h4><div class="aim-dim">' + what + " " + pays + " The live model is not changed.</div>"
                 + '<div class="aim-pick">' + MODELS.map(m => '<label><input type="radio" name="aimChoice" value="' + m.id + '"' + (p.choice === m.id ? " checked" : "") + (p.running ? " disabled" : "") + "> " + m.name + "</label>").join("")
                 + '<label><input type="radio" name="aimChoice" value="both"' + (p.choice === "both" ? " checked" : "") + (p.running ? " disabled" : "") + "> Both, side by side</label>"
                 + '<button type="button" class="go" data-aim="run"' + (p.running ? " disabled" : "") + ">" + (p.running ? "Writing… (up to a minute or two)" : p.results ? "Run it again" : "Run the test") + "</button></div>";
@@ -345,8 +347,10 @@
         }
         function act(a, el) {
             if (a === "close") return close();
-            if (a === "hist") { UI.pane = { kind: "hist", key: el.dataset.key }; if (!UI.hist && !UI.histBusy) loadHistory(); }
-            else if (a === "test") UI.pane = { kind: "test", key: el.dataset.key, tool: el.dataset.key, choice: "both", results: null, running: false };
+            const same = kind => UI.pane && UI.pane.kind === kind && UI.pane.key === el.dataset.key && !UI.pane.running;      // the same button again puts it away
+            if (a === "paneClose") { if (UI.pane && UI.pane.running) return; UI.pane = null; }
+            else if (a === "hist") { if (same("hist")) UI.pane = null; else { UI.pane = { kind: "hist", key: el.dataset.key }; if (!UI.hist && !UI.histBusy) loadHistory(); } }
+            else if (a === "test") { if (same("test")) UI.pane = null; else UI.pane = { kind: "test", key: el.dataset.key, tool: el.dataset.key, choice: "both", results: null, running: false }; }
             else if (a === "run") return runTest();
             else if (a === "keyEdit") { UI.keyEdit = !UI.keyEdit; UI.keyMsg = ""; }
             else if (a === "keyCancel") { UI.keyEdit = false; UI.keyMsg = ""; }
@@ -357,7 +361,7 @@
                 else { try { localStorage.setItem(TKEY, v); UI.keyEdit = false; UI.keyMsg = ""; win.dispatchEvent(new CustomEvent("bcst-ai-mode")); } catch (e) { UI.keyMsg = "This browser would not keep the key."; } }
             }
             draw();
-            if (a === "hist" || a === "test") { const pn = document.getElementById("aimPane"); if (pn && pn.scrollIntoView) pn.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+            if ((a === "hist" || a === "test") && UI.pane) { const pn = document.getElementById("aimPane"); if (pn && pn.scrollIntoView) pn.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
         }
         function open() {
             if (!isOwner()) return;
