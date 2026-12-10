@@ -641,7 +641,7 @@
     ].join("\n");
 
     let _sdk = null;
-    const sdk = () => _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
+    const sdk = () => window.__anthropicSdk ? Promise.resolve(window.__anthropicSdk) : _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
     // Returns { out, model, usd }. The model is the owner's choice in the AI model window (ai-models.js), read fresh for
     // every call; forceModel is that window's Test asking for one model in particular (the live choice is left alone).
     async function askAi(M, forceModel) {
@@ -923,5 +923,5 @@
     }
 
     window.renderTradeAc = render;
-    window.tradeAc = { state: S, build, reload: load, ai: { state: AI, factsOf, pairsOf, checkOf, summaryHtml, workbookOf, test: aiTest }, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
+    window.tradeAc = { state: S, build, reload: load, ai: { state: AI, factsOf, pairsOf, checkOf, summaryHtml, workbookOf, test: aiTest, ask: askAi, subjectOf, xlsxName, emailDoc }, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
 })();

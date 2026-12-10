@@ -1,0 +1,71 @@
+name: accounts-emails
+
+# The two accounts emails (scripts/accounts-emails.js), a few minutes after
+# the Daily Snapshot email:
+#   - Daily Trade A/C 2420 summary, to accounts receivable, every working day
+#   - Overdue Accounts 40-day warning / 45-day on-hold, to the account
+#     managers, only on days there is something to send
+#
+# Starts by itself each time the daily-snapshot-email workflow finishes. The
+# script then decides: it sends once per working day, only after today's
+# Daily Snapshot email has gone out, and only while the repository VARIABLE
+# ACCOUNTS_EMAILS_LIVE is "true". Every other start ends in seconds.
+#
+# Run workflow (by hand): owner_only is ticked by default, so a hand run goes
+# to the owner alone, marked TEST, and records nothing. Untick it only to
+# send the real emails by hand.
+on:
+  workflow_run:
+    workflows: ["daily-snapshot-email"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      which:
+        description: "Which email: both / trade / overdue"
+        required: false
+        default: "both"
+      owner_only:
+        description: "TEST: send to the owner only, record nothing"
+        type: boolean
+        required: false
+        default: true
+      dry_run:
+        description: "Build the emails but send nothing"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: accounts-emails
+  cancel-in-progress: false
+
+jobs:
+  email:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the Claude SDK and the Excel writer
+        run: npm install --no-save --no-audit --no-fund @anthropic-ai/sdk https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+
+      - name: Build and send the accounts emails
+        env:
+          TZ: Australia/Melbourne
+          BC_CLIENT_ID: ${{ secrets.BC_CLIENT_ID }}
+          BC_TENANT: ${{ secrets.BC_TENANT }}
+          BC_REFRESH_TOKEN: ${{ secrets.BC_REFRESH_TOKEN }}
+          TRADE_AC_API_KEY: ${{ secrets.TRADE_AC_API_KEY }}
+          OVERDUE_API_KEY: ${{ secrets.OVERDUE_API_KEY }}
+          ACCOUNTS_EMAILS_LIVE: ${{ vars.ACCOUNTS_EMAILS_LIVE }}
+          WHICH: ${{ github.event.inputs.which }}
+          OWNER_ONLY: ${{ github.event.inputs.owner_only }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: node scripts/accounts-emails.js

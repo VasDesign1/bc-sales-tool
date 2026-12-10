@@ -46,7 +46,10 @@
     const NEVER_HOLD = new Set(["2420", "2302"]), LEAVE_CODES = new Set(["CLOSED", "INACTIVE"]);
     // Account managers by code, as given by Faik 2026-12-10 (the Daily Snapshot recipients). Used when Wiise's own
     // Salespersons/Purchasers list cannot be read or does not have the code; Wiise's name wins when it has one.
-    const KNOWN_MANAGERS = { DW: "Daniel Wood", PW: "Peter Wood", CB: "Corey Bell", PB: "Peter Burrows", SM: "Sebastian Mackiewicz", NP: "Nathan Plose", KC: "Kaleb Corben", RR: "Richard Rainford" };
+    // The mailbox is the part before @vicair.com.au, from the list Faik gave on 2026-12-10. ONLY these eight are ever
+    // emailed: a code that is not here has no address (it is flagged in the email), nothing is guessed from a name.
+    const KNOWN_MANAGERS = { PB: ["Peter Burrows", "peterb"], DW: ["Daniel Wood", "danielw"], PW: ["Peter Wood", "peterw"], NP: ["Nathan Plose", "nathanp"], CB: ["Corey Bell", "coreyb"],
+        KC: ["Kaleb Corben", "kalebc"], RR: ["Richard Rainford", "techsales"], SM: ["Sebastian Mackiewicz", "sebastianm"] };
     const HOLD_NOTE = "A/C PLACED ON HOLD DUE TO THE OVERDUE INVOICES";
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -79,14 +82,14 @@
         const roll = iso => { let d = iso; for (let i = 0; i < 30 && off(d); i++) d = addDays(d, 1); return d; };
         const cust = new Map((raw.cust || []).map(c => [String(c.number), c]));
         const people = new Map();
-        for (const p of Object.keys(KNOWN_MANAGERS).map(k => ({ code: k, name: KNOWN_MANAGERS[k], email: "" })).concat(raw.sp || [])) {
+        for (const p of Object.keys(KNOWN_MANAGERS).map(k => ({ code: k, name: KNOWN_MANAGERS[k][0], email: "" })).concat(raw.sp || [])) {
             const code = String(p.code || "").trim().toUpperCase(); if (!code) continue;
             const name = String(p.name || "").trim() || (people.get(code) || {}).name || "", parts = name.toLowerCase().replace(/[^a-z\s'-]/g, "").split(/\s+/).filter(Boolean);
             let email = String(p.email || "").trim().toLowerCase(), guessed = false;
             // A code is a person when it is the initials of the name (DW = Daniel Wood). Wiise also has codes that are not
             // people (CLOSED, INACTIVE, NO AM = "No Account Manager Required"): nobody is emailed for those.
             const person = parts.length >= 2 && (parts[0][0] + parts[parts.length - 1][0]).toUpperCase() === code;
-            if (!email && person) { email = parts[0].replace(/[^a-z]/g, "") + parts[parts.length - 1][0] + "@" + MAIL_DOMAIN; guessed = true; }
+            if (KNOWN_MANAGERS[code]) email = KNOWN_MANAGERS[code][1] + "@" + MAIL_DOMAIN;
             people.set(code, { code, name, email, guessed, person: person || !!email });
         }
         const sp = code => { const k = String(code || "").trim().toUpperCase(); return k ? people.get(k) || { code: k, name: "", email: "", guessed: false, person: false } : null; };
@@ -130,12 +133,12 @@
     // The accounts one email covers, grouped by account manager.
     //   kind  "40" (warning) or "45" (on hold);  scope "today" (reaching that day today) or "all" (everyone at that stage)
     function mailOf(M, kind, scope) {
-        const list = M.accounts.filter(a => kind === "40" ? (scope === "today" ? a.warnDay === M.today : a.stage === "warn") : (scope === "today" ? a.holdDay === M.today : a.stage === "hold"));
+        const list = Array.isArray(scope) ? scope : M.accounts.filter(a => kind === "40" ? (scope === "today" ? a.warnDay === M.today : a.stage === "warn") : (scope === "today" ? a.holdDay === M.today : a.stage === "hold"));
         const g = new Map();
         for (const a of list) { const k = a.code || ""; if (!g.has(k)) g.set(k, { code: k, sp: a.sp, accounts: [], total: 0 }); const x = g.get(k); x.accounts.push(a); x.total = r2(x.total + a.overdueBal); }
         const groups = [...g.values()].sort((x, y) => (x.code ? 0 : 1) - (y.code ? 0 : 1) || mgrName(x).localeCompare(mgrName(y)));
         for (const x of groups) x.accounts.sort((p, q) => q.overdueBal - p.overdueBal);
-        return { kind, scope, groups, n: list.length, total: list.reduce((t, a) => t + cents(a.overdueBal), 0) / 100,
+        return { kind, scope: Array.isArray(scope) ? "list" : scope, groups, n: list.length, total: list.reduce((t, a) => t + cents(a.overdueBal), 0) / 100,
             to: [...new Set(groups.map(x => x.sp && x.sp.email).filter(Boolean))], noMail: groups.filter(x => !x.sp || !x.sp.email) };
     }
     const mgrName = g => !g.code ? "No account manager" : (g.sp && g.sp.name ? g.sp.name + " (" + g.code + ")" : g.code);
@@ -224,16 +227,19 @@
         // The one sentence that must not be missed stands on its own line, bold and in red (Faik, 2026-12-10).
         const key = is40
             ? "If payment is not received within " + HOLD_DAYS + " days, these accounts will be put on hold."
+            : mm.info ? "Each has an overdue payment that is already past 45 days. Accounts receivable is reviewing these accounts and will place them on hold where the overdue amount stays unpaid."
             : "Each has an overdue payment that has reached 45 days and has been put on hold as of today. Nothing can be shipped or invoiced on these accounts until the overdue amount is paid.";
+        // Faik, 2026-12-10: replies go to accounts receivable only, never to him (the email is sent from his mailbox).
+        const replyNote = '<div style="' + FONT + 'font-weight:700;line-height:1.45;">Please reply to accounts receivable only: <a href="mailto:' + AR_MAIL + '" style="color:' + ink + ';">' + AR_MAIL + "</a>. Do not reply to Faik (" + esc(RESTRICTED_NAV_OWNER) + "); this mailbox only sends the email.</div>";
         const after = is40 ? "The date each one goes on hold is shown next to it." : "";
         const strike = '<div style="' + FONT + 'font-size:12.5pt;font-weight:700;line-height:1.45;color:#b3261e;">' + esc(key) + "</div>";
         const ask = is40
             ? "Account managers: please contact your customers today and arrange payment. If a payment has already been made, send the remittance to accounts receivable so it can be applied before the hold date."
             : "Account managers: please let your customers know and arrange payment. Once the overdue amount is paid, accounts receivable will release the account.";
-        let rows = cardRow(title(is40 ? "Overdue Accounts: 40 Days, On Hold In 5 Days" : "Overdue Accounts: 45 Days, Now On Hold") + small(esc(fmtDate(M.today)) + " &nbsp;·&nbsp; figures read from Wiise" + (S.at ? " at " + esc(S.at) : ""))
-                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(12) + strike + space(12) + (after ? para(after) + space(10) : "") + para(ask))
+        let rows = cardRow(title(is40 ? "Overdue Accounts: 40 Days, On Hold In 5 Days" : mm.info ? "Overdue Accounts: Past 45 Days" : "Overdue Accounts: 45 Days, Now On Hold") + small(esc(fmtDate(M.today)) + " &nbsp;·&nbsp; figures read from Wiise" + (S.at ? " at " + esc(S.at) : ""))
+                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(12) + strike + space(12) + (after ? para(after) + space(10) : "") + para(ask) + space(12) + replyNote)
             + gap(20) + '<tr><td bgcolor="' + page + '" style="background-color:' + page + ";border:1px solid " + line + ';padding:0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
-            + fig(is40 ? "Accounts at 40 days" : "Accounts put on hold", fmtInt(mm.n), "see the list below") + fig("Total overdue", fmtMoneyFull(mm.total), "on these accounts")
+            + fig(is40 ? "Accounts at 40 days" : mm.info ? "Accounts past 45 days" : "Accounts put on hold", fmtInt(mm.n), "see the list below") + fig("Total overdue", fmtMoneyFull(mm.total), "on these accounts")
             + fig("Account managers", fmtInt(mm.groups.filter(g => g.code).length), mm.groups.some(g => !g.code) ? plural(mm.groups.find(g => !g.code).accounts.length, "account") + " with no account manager" : "every account has one", true) + "</tr></table></td></tr>";
         if (notes && notes.length) rows += gap(24) + cardRow(title("In Short") + space(12) + '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">'
             + notes.map((n, j) => '<tr><td valign="top" width="22" style="width:22px;' + FONT + "line-height:1.5;padding:0 0 " + (j === notes.length - 1 ? 0 : 8) + 'px;">&bull;</td><td valign="top" style="' + FONT + "line-height:1.5;padding:0 0 " + (j === notes.length - 1 ? 0 : 8) + 'px;">' + esc(n) + "</td></tr>").join("") + "</table>");
@@ -241,12 +247,12 @@
         for (const g of mm.groups) {
             const none = !g.code, noMail = !none && (!g.sp || !g.sp.email);
             const head = title(esc(mgrName(g))) + small(plural(g.accounts.length, "account") + " &nbsp;·&nbsp; " + esc(fmtMoneyFull(g.total)) + " overdue"
-                + (none ? " &nbsp;·&nbsp; <strong>no Salesperson Code on the customer card: please assign an account manager</strong>" : noMail ? " &nbsp;·&nbsp; <strong>" + (g.sp && g.sp.name ? "this code is not a person, so these accounts have no account manager" : "no email address known for this code") + "</strong>" : ""));
+                + (none ? " &nbsp;·&nbsp; <strong>no Salesperson Code on the customer card: please assign an account manager</strong>" : noMail ? " &nbsp;·&nbsp; <strong>" + (g.sp && g.sp.person ? "no email address on file for this account manager, so nobody was emailed for these accounts" : g.sp && g.sp.name ? "this code is not a person, so these accounts have no account manager" : "no email address known for this code") + "</strong>" : ""));
             const body = g.accounts.map((a, j) => { const last = false; return "<tr>" + td(esc(a.no)) + td(esc(a.name), false, true) + td(a.oldest ? esc(a.oldest.no) : "") + td(a.oldest ? esc(fmtDate(a.oldest.due)) : "")
                 + td(a.days == null ? "" : fmtInt(a.days), true) + td(esc(fmtDate(is40 ? a.holdDay : a.holdDay)), false) + td(esc(fmtMoneyFull(a.overdueBal)), true, true) + "</tr>"; }).join("")
                 + "<tr>" + td("Total", false, true, true) + td("", false, false, true) + td("", false, false, true) + td("", false, false, true) + td("", true, false, true) + td("", false, false, true) + td(esc(fmtMoneyFull(g.total)), true, true, true) + "</tr>";
             rows += gap(24) + cardRow(head + space(14) + '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border:1px solid ' + line + ';"><tr>'
-                + th("Account") + th("Customer") + th("Oldest overdue invoice") + th("Due date") + th("Days past due", true) + th(is40 ? "On hold from" : "On hold since") + th("Overdue amount", true) + "</tr>" + body + "</table>", none || noMail ? "#e65100" : null);
+                + th("Account") + th("Customer") + th("Oldest overdue invoice") + th("Due date") + th("Days past due", true) + th(is40 ? "On hold from" : mm.info ? "Reached day 45" : "On hold since") + th("Overdue amount", true) + "</tr>" + body + "</table>", none || noMail ? "#e65100" : null);
         }
         rows += gap(22) + '<tr><td align="center" style="' + FONT + "font-size:9.5pt;line-height:1.5;color:" + mix(ink, outer, 0.3) + ';padding:0 24px;">Attached: one Excel file per account manager, with a sheet for each account listing its overdue ledger entries.<br>'
             + "Day 40 is the due date of the oldest unpaid invoice plus " + WARN_DAYS + " days; day 45 is " + HOLD_DAYS + " days after that. A day on a weekend or public holiday moves to the next working day.</td></tr>";
@@ -266,7 +272,7 @@
                 ["Account", "Customer", "Blocked now", "Oldest overdue invoice", "Due date", "Days past due", "Day 40 (warning)", "Day 45 (on hold)", "Overdue amount", "Total balance"]]
                 .concat(g.accounts.map(a => [a.no, a.name, a.blocked || "", a.oldest ? a.oldest.no : "", a.oldest ? fmtDate(a.oldest.due) : "", a.days, fmtDate(a.warnDay), fmtDate(a.holdDay), r2(a.overdueBal), r2(a.balance)]))
                 .concat([["Total", "", "", "", "", "", "", "", r2(g.total), r2(g.accounts.reduce((t, a) => t + a.balance, 0))]]), [12, 38, 12, 22, 13, 14, 17, 17, 16, 14]);
-            for (const a of g.accounts) sheet(a.no + " " + a.name, [[a.no + " · " + a.name], ["Overdue balance " + fmtMoneyFull(a.overdueBal) + " · total balance " + fmtMoneyFull(a.balance) + " · on hold " + (mm.kind === "40" ? "from " : "since ") + fmtDate(a.holdDay)], [],
+            for (const a of g.accounts) sheet(a.no + " " + a.name, [[a.no + " · " + a.name], ["Overdue balance " + fmtMoneyFull(a.overdueBal) + " · total balance " + fmtMoneyFull(a.balance) + (mm.info ? " · reached day 45 on " : " · on hold " + (mm.kind === "40" ? "from " : "since ")) + fmtDate(a.holdDay)], [],
                 ["Posting date", "Document date", "Document type", "Document no.", "Description", "External document no.", "Branch", "Due date", "Days past due", "Original amount", "Remaining amount"]]
                 .concat(a.entries.map(e => [fmtDate(e.date), e.docDate ? fmtDate(e.docDate) : "", e.type, e.no, e.desc, e.ext, e.branch, fmtDate(e.due), e.days, r2(e.amt), r2(e.rem)]))
                 .concat([["Overdue balance", "", "", "", "", "", "", "", "", "", r2(a.overdueBal)]]), [13, 14, 14, 15, 32, 22, 9, 12, 14, 16, 18]);
@@ -283,11 +289,11 @@
         "Use only the facts given. Copy every name and amount exactly; the only totals you may quote are the ones given (total, and each manager's total). Do not work out new totals. Do not give advice beyond the facts, and do not repeat the email's own instructions about the hold.",
         "Plain Australian English, one sentence per point, no markdown, no bullet characters. Money as $1,234.56. Dates as 9 Dec 2026.",
     ].join("\n");
-    const factsOf = (M, mm) => ({ email: mm.kind === "40" ? "40 days: warning, on hold in 5 days" : "45 days: now on hold", today: M.today, accounts: mm.n, total_overdue: r2(mm.total),
+    const factsOf = (M, mm) => ({ email: mm.kind === "40" ? "40 days: warning, on hold in 5 days" : mm.info ? "already past 45 days: listed for information, not put on hold by this email" : "45 days: now on hold", today: M.today, accounts: mm.n, total_overdue: r2(mm.total),
         account_managers: mm.groups.map(g => ({ account_manager: mgrName(g), accounts: g.accounts.length, total_overdue: r2(g.total),
             list: g.accounts.map(a => ({ account: a.no, customer: a.name, overdue_amount: r2(a.overdueBal), oldest_overdue_invoice: a.oldest ? a.oldest.no : "", due_date: a.oldest ? a.oldest.due : "", days_past_due: a.days, on_hold_date: a.holdDay, blocked_in_wiise_now: a.blocked || "no" })) })) });
     let _sdk = null;
-    const sdk = () => _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
+    const sdk = () => window.__anthropicSdk ? Promise.resolve(window.__anthropicSdk) : _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
     // Returns { notes, model, usd }. forceModel is the AI model window's Test asking for one model in particular.
     async function askAi(M, mm, forceModel) {
         const Anthropic = await sdk();
@@ -341,6 +347,7 @@
         try { token = (await bcMsalInstance.acquireTokenSilent({ scopes, account: acc })).accessToken; } catch (e) { token = (await bcMsalInstance.acquireTokenPopup({ scopes, account: acc })).accessToken; }
         const M = S.model, mm = mailOf(M, S.mail.kind, S.mail.scope), files = workbooksOf(M, mm);
         const msg = { message: { subject: subjectOf(M, mm), body: { contentType: "HTML", content: emailDoc(mailHtml(M, mm, AI.notesFor === mailKey() ? AI.notes : null, pageColours())) },
+            replyTo: [{ emailAddress: { address: AR_MAIL } }],
             toRecipients: to.ok.map(a => ({ emailAddress: { address: a } })),      // TEST BUILD: only the addresses in the box. The account managers are not emailed from here.
             attachments: files.map(f => ({ "@odata.type": "#microsoft.graph.fileAttachment", name: f.name, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(f.wb, { type: "base64", bookType: "xlsx" }) })) }, saveToSentItems: true };
         const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
@@ -526,6 +533,6 @@
     }
 
     window.renderOverdueAc = render;
-    window.overdueAc = { ai: { test: aiTest }, state: S, build, mailOf, mailHtml, workbooksOf, subjectOf, factsOf, reload: load, HOLD_NOTE,
+    window.overdueAc = { ai: { test: aiTest, ask: askAi }, emailDoc, AR_MAIL, state: S, build, mailOf, mailHtml, workbooksOf, subjectOf, factsOf, reload: load, HOLD_NOTE,
         inject(raw, today, holidays) { S.model = build(raw, today || melToday(), holidays || new Set()); S.status = "ready"; S.at = "test"; render(); } };
 })();
