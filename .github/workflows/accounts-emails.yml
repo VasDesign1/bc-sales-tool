@@ -6,9 +6,9 @@ name: accounts-emails
 #     time the daily-snapshot-email workflow finishes. Switch: repository
 #     VARIABLE TRADE_AC_EMAIL_LIVE = true.
 #   - Overdue Accounts 40-day warning / 45-day on-hold, to the account
-#     managers, at 1:30 PM Melbourne, only on days there is something to send.
+#     managers, at 1:00 PM Melbourne, only on days there is something to send.
 #     Started by the outside timer (cloudflare/robot-timer.js, timer=true);
-#     the cron below is the backup (hours are UTC and cover 1:30 PM in summer and
+#     the cron below is the backup (hours are UTC and cover 1 PM in summer and
 #     winter time; the script checks the Melbourne clock). Switch: VARIABLE
 #     OVERDUE_EMAILS_LIVE = true; OVERDUE_BLOCK_LIVE = true lets the 45-day
 #     run set Blocked = All in Wiise.
