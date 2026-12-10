@@ -219,14 +219,19 @@
             + '<div style="' + FONT + 'font-size:16pt;font-weight:700;padding-top:4px;">' + esc(value) + "</div>"
             + '<div style="' + FONT + "font-size:9.5pt;color:" + soft + ';padding-top:2px;">' + esc(sub) + "</div></td>";
         const intro = is40
-            ? "Please see the accounts below. Each has an overdue payment that has reached <strong>40 days</strong> (its oldest unpaid invoice is " + WARN_DAYS + " days or more past its due date). "
-                + "<strong>If payment is not received within " + HOLD_DAYS + " days, these accounts will be put on hold.</strong> The date each one goes on hold is shown next to it."
-            : "Please see the accounts below. Each has an overdue payment that has reached <strong>45 days</strong> and <strong>has been put on hold as of today</strong>. Nothing can be shipped or invoiced on these accounts until the overdue amount is paid.";
+            ? "Please see the accounts below. Each has an overdue payment that has reached <strong>40 days</strong> (its oldest unpaid invoice is " + WARN_DAYS + " days or more past its due date)."
+            : "Please see the accounts below.";
+        // The one sentence that must not be missed stands on its own line, bold and in red (Faik, 2026-12-10).
+        const key = is40
+            ? "If payment is not received within " + HOLD_DAYS + " days, these accounts will be put on hold."
+            : "Each has an overdue payment that has reached 45 days and has been put on hold as of today. Nothing can be shipped or invoiced on these accounts until the overdue amount is paid.";
+        const after = is40 ? "The date each one goes on hold is shown next to it." : "";
+        const strike = '<div style="' + FONT + 'font-size:12.5pt;font-weight:700;line-height:1.45;color:#b3261e;">' + esc(key) + "</div>";
         const ask = is40
             ? "Account managers: please contact your customers today and arrange payment. If a payment has already been made, send the remittance to accounts receivable so it can be applied before the hold date."
             : "Account managers: please let your customers know and arrange payment. Once the overdue amount is paid, accounts receivable will release the account.";
         let rows = cardRow(title(is40 ? "Overdue Accounts: 40 Days, On Hold In 5 Days" : "Overdue Accounts: 45 Days, Now On Hold") + small(esc(fmtDate(M.today)) + " &nbsp;·&nbsp; figures read from Wiise" + (S.at ? " at " + esc(S.at) : ""))
-                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(10) + para(ask))
+                + space(16) + para("Good morning team,") + space(10) + para(intro) + space(12) + strike + space(12) + (after ? para(after) + space(10) : "") + para(ask))
             + gap(20) + '<tr><td bgcolor="' + page + '" style="background-color:' + page + ";border:1px solid " + line + ';padding:0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
             + fig(is40 ? "Accounts at 40 days" : "Accounts put on hold", fmtInt(mm.n), "see the list below") + fig("Total overdue", fmtMoneyFull(mm.total), "on these accounts")
             + fig("Account managers", fmtInt(mm.groups.filter(g => g.code).length), mm.groups.some(g => !g.code) ? plural(mm.groups.find(g => !g.code).accounts.length, "account") + " with no account manager" : "every account has one", true) + "</tr></table></td></tr>";
