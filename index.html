@@ -2049,6 +2049,8 @@
                     <!-- Help (?) is open to everyone (Faik, 2026-10-14); Tab View stays owner-only -->
                     <button type="button" class="help-btn" id="helpBtn" aria-label="Help: hover anything to see what it means" title="Help: hover anything to see what it means">?</button>
                     <button class="theme-btn" id="signOutBtn" title="Sign out" style="display:none; margin-left:0; width:100%; white-space:nowrap; text-align:center; grid-column:1;">Sign out</button>
+                    <!-- AI model window (ai-models.js), Faik 2026-12-10: owner only (restrictedNav is shown by updateRestrictedNav for the owner alone). Same round button as the ?, right under it. -->
+                    <button type="button" class="help-btn restrictedNav" id="aiModelBtn" aria-label="AI models: which Claude model each part uses, costs and tests" title="AI models: which Claude model each AI part of the tool uses, what each key has cost, and side-by-side tests. Only you see this button." style="display:none; grid-column:2; grid-row:2; font-size:10.5px; letter-spacing:0;">AI</button>
                 </div>
             </div>
         </div>
@@ -2115,13 +2117,6 @@
                                        background:#fff; transition:left 0.15s ease; box-shadow:0 1px 3px rgba(0,0,0,0.35);"></span>
                         </button>
                         <span id="includeRentalsState" style="font-size:11px; opacity:0.65;">off</span>
-                    </div>
-                </div>
-                <!-- AI model window (ai-models.js), Faik 2026-12-10: owner only (restrictedNav is shown by updateRestrictedNav for the owner alone) -->
-                <div class="field restrictedNav" style="display:none;" title="Which Claude model each AI part of the tool uses, what each key has cost, and side-by-side tests. Only you see this button.">
-                    <label for="aiModelBtn">AI</label>
-                    <div style="display:flex; align-items:center; height:34px; box-sizing:border-box;">
-                        <button type="button" id="aiModelBtn" class="mini-select" style="cursor:pointer; white-space:nowrap;">AI model</button>
                     </div>
                 </div>
             </div>

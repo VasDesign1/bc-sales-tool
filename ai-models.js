@@ -14,7 +14,7 @@
    If the file is missing or cannot be read, everything runs on
    Opus 5.5, as before this file existed.
 
-   The owner's window ("AI model" button at the end of the filter bar,
+   The owner's window (round "AI" button under the ? in the page header,
    shown to the owner only): the keys by name and where each one lives,
    the model switch per part, this month's cost, a History per key, and
    a Test for the Daily Snapshot dot points and the Trade A/C summary
@@ -173,7 +173,7 @@
         // The owner's window
         // ==================================================================
         const KEYS = TOOLS.map(t => ({ id: t.id, tool: t })).concat([{ id: "test", name: "Test key", key: "sales-tool-test-browser", where: "Your browser (the \"AI: my test key\" switch)" }]);
-        const UI = { open: false, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "" };
+        const UI = { open: false, sort: { main: null, hist: { col: "ts", dir: -1 } }, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "" };
         const month = () => new Date().toISOString().slice(0, 7);      // calendar month, UTC, as the Claude Console counts
         const money = n => "US$" + (n || 0).toFixed(n > 0 && n < 0.995 ? 3 : 2);
         const when = ts => { const d = new Date(ts); return isNaN(d) ? String(ts || "") : d.toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }); };
@@ -208,6 +208,12 @@
         }
         const rowsOf = key => (UI.hist || []).filter(r => r.key === key);
         const sum = rows => rows.reduce((a, r) => a + (r.usd || 0), 0);
+        // Sortable headers: click a header to sort by it, click again to turn the order round (the arrow shows which way).
+        const th = (t, c, label, num) => { const s = UI.sort[t], on = !!s && s.col === c; return "<th" + (num ? ' class="num"' : "") + ' data-aim="sort" data-t="' + t + '" data-c="' + c + '" style="cursor:pointer;user-select:none;white-space:nowrap;" title="Click to sort by this column; click again to turn the order round"' + (on ? ' aria-sort="' + (s.dir > 0 ? "ascending" : "descending") + '"' : "") + ">" + label + (on ? (s.dir > 0 ? " ▲" : " ▼") : "") + "</th>"; };
+        const cmp = (a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a == null ? "" : a).localeCompare(String(b == null ? "" : b), undefined, { numeric: true, sensitivity: "base" });
+        const sorted = (list, t, val) => { const s = UI.sort[t]; return s ? list.map((x, i) => [x, i]).sort((a, b) => cmp(val(a[0], s.col), val(b[0], s.col)) * s.dir || a[1] - b[1]).map(x => x[0]) : list; };
+        const mainVal = (k, c) => c === "name" ? (k.tool ? k.tool.name : k.name) : c === "key" ? (k.tool ? k.tool.key : k.key) : c === "where" ? (k.tool ? k.tool.where : k.where) : c === "model" ? (k.tool ? nameOf(model(k.id)) : "") : sum(rowsOf(k.id).filter(r => String(r.ts).slice(0, 7) === month()));
+        const histVal = (r, c) => c === "ts" ? String(r.ts) : c === "who" ? who(r.who) : c === "what" ? r.what : c === "model" ? nameOf(r.model) : (r.usd || 0);
 
         // ---- tests ----
         function sdk() { const kit = win.orderInbox && win.orderInbox.kit; if (!kit) throw new Error("The AI library is not on this page."); return kit.sdk(); }
@@ -299,8 +305,8 @@
                 + '<div class="aim-dim" style="margin-top:4px;">Only you see this window. A change is used from the very next AI call; a test never changes it. '
                 + (set && set.updatedAt ? "Last changed " + esc(when(set.updatedAt)) + " by " + esc(who(set.updatedBy)) + "." : "Nothing has been changed yet: every part is on Opus 5.5.")
                 + (ST.err ? ' <span class="aim-bad">The setting could not be read just now (' + esc(ST.err) + ").</span>" : "") + "</div>"
-                + '<table class="aim-t"><thead><tr><th>Used by</th><th>Key (name in the Claude Console)</th><th>Where the key lives</th><th>Model</th><th class="num">Cost (the tool\'s own count)</th><th></th></tr></thead><tbody>';
-            KEYS.forEach(k => {
+                + '<table class="aim-t"><thead><tr>' + th("main", "name", "Used by") + th("main", "key", "Key (name in the Claude Console)") + th("main", "where", "Where the key lives") + th("main", "model", "Model") + th("main", "cost", "Cost (the tool's own count)", true) + "<th></th></tr></thead><tbody>";
+            sorted(KEYS, "main", mainVal).forEach(k => {
                 const t = k.tool;
                 h += "<tr><td><strong>" + esc(t ? t.name : k.name) + "</strong></td><td><code>" + esc(t ? t.key : k.key) + "</code></td><td>" + esc(t ? t.where : k.where) + (keyState(k) ? "<div>" + keyState(k) + "</div>" : "") + "</td>"
                     + "<td>" + (t ? sel(t) : '<span class="aim-dim">The model of the tab it is switched on in</span>') + '</td><td class="num">' + costCell(k) + "</td>"
@@ -322,11 +328,11 @@
             const shut = '<button type="button" class="aim-pane-x" data-aim="paneClose" title="Put this away again">Close ✕</button>';
             if (p.kind === "hist") {
                 if (!UI.hist) return shut + "<h4>History: " + esc(label) + '</h4><div class="aim-dim">' + (UI.histErr ? "The history could not be read: " + esc(UI.histErr) : "Reading…") + "</div>";
-                const rows = rowsOf(p.key).concat(p.key === "orderInbox" ? rowsOf("old") : []).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+                const rows = sorted(rowsOf(p.key).concat(p.key === "orderInbox" ? rowsOf("old") : []).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), "hist", histVal);
                 return shut + "<h4>History: " + esc(label) + ' <span class="aim-dim" style="font-weight:400;">' + rows.length + (rows.length === 1 ? " record" : " records") + " · " + money(sum(rows)) + " in all</span></h4>"
-                    + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr><th>When</th><th>By</th><th>What</th><th>Model</th><th class="num">Cost</th></tr></thead><tbody>'
+                    + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr>' + th("hist", "ts", "When") + th("hist", "who", "By") + th("hist", "what", "What") + th("hist", "model", "Model") + th("hist", "usd", "Cost", true) + "</tr></thead><tbody>"
                         + rows.slice(0, 500).map(r => "<tr><td style=\"white-space:nowrap;\">" + esc(when(r.ts)) + "</td><td>" + esc(who(r.who)) + "</td><td>" + esc(r.what) + (r.key === "old" ? ' <span class="aim-dim">(old browser key "order-inbox")</span>' : "") + (r.test && p.key !== "test" ? ' <span class="aim-dim">(test)</span>' : "") + "</td><td>" + esc(nameOf(r.model)) + '</td><td class="num">' + money(r.usd) + "</td></tr>").join("")
-                        + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The newest 500 are shown.</div>' : "")
+                        + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The first 500 in this order are shown.</div>' : "")
                         : '<div class="aim-dim">Nothing recorded yet.' + (p.key === "tradeAc" || p.key === "dailyEmail" ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
             }
             const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
@@ -348,7 +354,8 @@
         function act(a, el) {
             if (a === "close") return close();
             const same = kind => UI.pane && UI.pane.kind === kind && UI.pane.key === el.dataset.key && !UI.pane.running;      // the same button again puts it away
-            if (a === "paneClose") { if (UI.pane && UI.pane.running) return; UI.pane = null; }
+            if (a === "sort") { const t = el.dataset.t, c = el.dataset.c, cur = UI.sort[t]; UI.sort[t] = cur && cur.col === c ? { col: c, dir: -cur.dir } : { col: c, dir: c === "ts" || c === "usd" || c === "cost" ? -1 : 1 }; }
+            else if (a === "paneClose") { if (UI.pane && UI.pane.running) return; UI.pane = null; }
             else if (a === "hist") { if (same("hist")) UI.pane = null; else { UI.pane = { kind: "hist", key: el.dataset.key }; if (!UI.hist && !UI.histBusy) loadHistory(); } }
             else if (a === "test") { if (same("test")) UI.pane = null; else UI.pane = { kind: "test", key: el.dataset.key, tool: el.dataset.key, choice: "both", results: null, running: false }; }
             else if (a === "run") return runTest();
