@@ -484,6 +484,127 @@
         [/^wip$/i, B('WIP', 'Work in progress: this tab is not built yet.')],
     ];
 
+    // ---- Newer tabs (Faik, 2026-12-10): Trade A/C 2420, Overdue Accounts, Order Inbox, AI Bot ----
+    // Each entry only answers on its own tab(s), and they are put at the front of the lists so a general entry
+    // further down (for example "Customer") does not answer first.
+    const on = (tabs, title, body, note) => { const h = B(title, body, note); return tab => tabs.indexOf(tab) >= 0 ? h : null; };
+    const TA = ['tradeAc'], OA = ['overdueAc'], OI = ['orderInbox'], AB = ['aiBot'], KEYED = ['tradeAc', 'overdueAc', 'orderInbox', 'aiBot'];
+    Object.assign(IDS, {
+        taReload: B('Reload from Wiise', 'Reads account 2420 again from Wiise with your own sign-in. Nothing is changed in Wiise.'),
+        taAiTo: B('Email it to', 'Who gets the summary email. It starts with your own address; change it or add others, separated by a comma. It is sent from your own Outlook.'),
+        taAiKey: B('Claude API key', 'The key the AI summary runs on. It is kept only in this browser on this computer: not in the tool, not in SharePoint.'),
+        taSide: B('Side of the account', 'Show only what is owed to us (invoices, refunds), or only the money and credits sitting on the account (payments, credit notes).'),
+        taBranch: B('Branch', 'Show only the open entries of one branch.'),
+        taUser: B('Posted by', 'Show only the entries one person posted in Wiise.'),
+        taSearch: B('Search', 'Type part of a document number, reference, order, quote or description.'),
+        taReasons: B('Why the balance is not $0', 'One card per reason, with how many open entries it covers and their total. Click a card to show only those entries; click it again to clear.'),
+        taHType: B('Document type', 'Show only invoices, payments, credit notes or refunds in the full history.'),
+        taHState: B('Open or settled', 'Show only entries still open, or only settled ones.'),
+        taHSearch: B('Search the history', 'Type part of a document number, reference, order, description or person.'),
+        oaReload: B('Reload from Wiise', 'Reads the open customer ledger entries, the customer cards and the account manager list again from Wiise. Nothing is changed in Wiise.'),
+        oaKind: B('Which email', '40 days: the warning that the account goes on hold in 5 days. 45 days: the notice that the account is on hold as of today.'),
+        oaScope: B('Which accounts', 'Everyone at that stage: every account that has reached that day and not yet moved on, which is what a first or catch-up email would cover. Reaching it today only: just the accounts whose day 40 (or day 45) is today, which is what the daily email will send once it runs by itself.'),
+        oaTo: B('Email the draft to', 'Who gets the test email. It starts with your own address. The account managers are not emailed from this tab.'),
+        oaAiKey: B('Claude API key', 'Only needed for the optional AI notes at the top of the email. Kept only in this browser on this computer.'),
+        oaStage: B('Stage', 'Show only accounts at one stage: before day 40, day 40 (warning), day 45 (on hold), left out, or credit only.'),
+        oaSp: B('Account manager', 'Show only the accounts of one account manager. The account manager is the Salesperson Code on the customer card.'),
+        oaSearch: B('Search', 'Type part of an account number, customer name, salesperson code or invoice number.'),
+    });
+    KPIS.unshift(
+        [/^balance now$/i, on(TA, 'Balance Now', 'What the account owes in total right now: every open entry added up. This account should always be $0.00.')],
+        [/^owing on open invoices$/i, on(TA, 'Owing On Open Invoices', 'The amount still open on invoices and refunds. The small print shows how much of it is past its due date.')],
+        [/^money in, not applied$/i, on(TA, 'Money In, Not Applied', 'Payments and credit notes sitting on the account that have not been applied to an invoice. Applying them is what brings the balance down.')],
+        [/^no payment found$/i, on(TA, 'No Payment Found', 'Invoices more than 2 days old with nothing on the account that looks like their payment. These are the ones to chase.')],
+        [/^oldest open item$/i, on(TA, 'Oldest Open Item', 'How long the oldest open entry has been on the account, and which entry it is.')],
+        [/^overdue accounts$/i, on(OA, 'Overdue Accounts', 'Every customer whose overdue balance is not $0, and the total. Overdue means past the due date on the ledger entry. Accounts that are left out (2420, 2302, closed and inactive) are counted in the small print.')],
+        [/^before day 40$/i, on(OA, 'Before Day 40', 'Past the due date but not yet 10 days past it. Nothing is sent for these. Click to show only them.')],
+        [/^day 40: warning$/i, on(OA, 'Day 40: Warning', 'Day 40 is the due date of the oldest unpaid invoice plus 10 days. The account manager is told the account goes on hold in 5 days. Click to show only these.')],
+        [/^day 45: on hold$/i, on(OA, 'Day 45: On Hold', 'Day 45 is 5 days after day 40. The account is due to be on hold. The small print counts those whose Blocked setting in Wiise is not All yet. Click to show only these.')],
+        [/^no account manager email$/i, on(OA, 'No Account Manager Email', 'Accounts with no Salesperson Code on the customer card, or a code that is not a person (for example NO AM). Nobody would be emailed for these; they are flagged in the email.')]
+    );
+    COLS.unshift(
+        [/^document$/i, on(TA, 'Document', 'The ledger entry: INV invoice, PAY payment, CR credit note, REF refund, with its Wiise number. The arrow opens it in Wiise. Click the row for its order, shipments, invoice and what it was settled with.')],
+        [/^posted$/i, on(TA, 'Posted', 'The posting date of the entry in Wiise.')],
+        [/^days$/i, on(TA, 'Days', 'Days since the entry was posted.')],
+        [/^reference$/i, on(TA, 'Reference', 'The external document number, or for a payment the description typed on it. This is where an order, quote or invoice number is looked for.')],
+        [/^order$/i, on(TA, 'Order', 'The sales order (or quote) behind the entry, when one is known.')],
+        [/^raised by$/i, on(TA, 'Raised by', 'Who raised the sales order: the first line of the order in the Wiise change log. Blank for orders raised before the log was switched on.')],
+        [/^posted by$/i, on(TA, 'Posted by', 'The Wiise user who posted the entry.')],
+        [/^amount$/i, on(TA, 'Amount', 'The full amount of the entry. Payments and credits are negative.')],
+        [/^still open$/i, on(TA, 'Still open', 'What is left on the entry after anything applied to it. Adding this column up gives the balance.')],
+        [/^likely reason$/i, on(TA, 'Likely reason', 'Why the entry is still open, worked out from what else is on the account: a payment that names it, the same amount, a part payment, and so on.')],
+        [/^description$/i, on(TA, 'Description', 'The description on the ledger entry.')],
+        [/^settled$/i, on(TA, 'Settled', 'The day the entry was closed in Wiise.')],
+        [/^settled with$/i, on(TA, 'Settled with', 'The entries this one was applied to, read from the applied entries in Wiise.')],
+        [/^account$/i, on(OA, 'Account', 'The customer number. The arrow opens the customer card in Wiise. Click the row for its ledger entries.')],
+        [/^customer$/i, on(OA, 'Customer', 'The customer name on the card.')],
+        [/^account manager$/i, on(OA, 'Account manager', 'The Salesperson Code on the customer card, with the name behind it. "none" means the card has no code.')],
+        [/^blocked now$/i, on(OA, 'Blocked now', 'The Blocked setting on the customer card right now: no, Ship, Invoice or All. All means the account is on hold.')],
+        [/^oldest overdue invoice$/i, on(OA, 'Oldest overdue invoice', 'The unpaid entry with the earliest due date. Day 40 and day 45 are counted from it.')],
+        [/^due date$/i, on(OA, 'Due date', 'The due date of the oldest overdue invoice, from the ledger entry.')],
+        [/^days past due$/i, on(OA, 'Days past due', 'Days from that due date to today.')],
+        [/^day 40$/i, on(OA, 'Day 40', 'The due date plus 10 days. If that is a weekend or a Victorian public holiday, the next working day. The warning email is for this day.')],
+        [/^day 45$/i, on(OA, 'Day 45', 'Day 40 plus 5 days, moved to the next working day the same way. The account goes on hold on this day.')],
+        [/^overdue balance$/i, on(OA, 'Overdue balance', 'Everything open on the account that is past its due date, payments and credits included. It matches Overdue Balance on the customer card.')],
+        [/^total balance$/i, on(OA, 'Total balance', 'Everything open on the account, due or not.')],
+        [/^stage$/i, on(OA, 'Stage', 'Where the account is: before day 40, day 40 (warning), day 45 (on hold), left out (never put on hold), or credit only.')]
+    );
+    HEADS.unshift(
+        [/^ai action summary$/i, on(TA, 'AI action summary', 'A to-do list for accounts written by AI from the figures on this page: which payments to apply to which invoices, which invoices to chase, what money is sitting on the account. It can be emailed with an Excel list attached. Nothing is changed in Wiise.')],
+        [/^open entries$/i, on(TA, 'Open entries', 'Every entry still open on the account, with the likely reason. Click a row to see its story.')],
+        [/^full history$/i, on(TA, 'Full history', 'Every entry on the account since it started, open and settled, and what each was settled with.')],
+        [/^email draft$/i, on(OA, 'Email draft', 'The email as it would be sent: one email to all account managers, each with their accounts and total, and one Excel file per account manager. Pick the 40-day or 45-day email and which accounts it covers. From this tab it goes only to the addresses you type.')],
+        [/^overdue accounts$/i, on(OA, 'Overdue accounts', 'One line per account with an overdue balance. Click a line to see its overdue entries and what is open but not due yet.')],
+        [/^draft sales order$/i, on(OI, 'Draft sales order', 'What the AI read from the email: the customer, the lines, quantities and prices, matched to Wiise. Check and correct it here before it is created in Wiise.')],
+        [/^history$/i, on(['orderInbox', 'aiBot'], 'History', 'What has been read or ordered before on this tab, newest first.')],
+        [/^the original$/i, on(OI, 'The original', 'The email and attachments as they arrived, to check the draft against.')],
+        [/^customer rule books$/i, on(OI, 'Customer rule books', 'Standing rules for a customer (for example which item they mean by a name they always use). The AI follows them when it reads that customer\u2019s emails.')],
+        [/^who is ordering\?$/i, on(AB, 'Who is ordering?', 'Pick the customer first. Prices, the quote and the order are all made for that customer.')]
+    );
+    BTNS.unshift(
+        [/^write the summary$|^write it again$|^writing/i, on(TA, 'Write the summary', 'Sends the open entries and the matches on this page to Claude, which writes the to-do list. It takes up to a minute and costs a few cents on your key.')],
+        [/^email it to$|^sending/i, on(TA, 'Email it to', 'Sends the summary below from your own Outlook to the addresses in the box, with the Excel list attached.')],
+        [/^download the excel list$/i, on(TA, 'Download the Excel list', 'The same Excel file the email carries: everything open, the pairs to apply, and the totals by reason.')],
+        [/^(show|hide) the full history$/i, on(TA, 'Full history', 'Opens or closes the list of every entry on the account, settled ones included.')],
+        [/^show more/i, on(TA, 'Show more', 'Shows the next 300 entries of the history.')],
+        [/^save key$/i, on(KEYED, 'Save key', 'Keeps the Claude API key you pasted in this browser on this computer only.')],
+        [/^change key$/i, on(KEYED, 'Change key', 'Replace the saved Claude API key with another one.')],
+        [/^remove key$|^forget the saved key$/i, on(KEYED, 'Remove key', 'Deletes the Claude API key from this browser. The AI part stops working until a key is pasted again.')],
+        [/^40 days: warning$/i, on(OA, '40 days: warning', 'Shows the warning email: these accounts go on hold in 5 days unless paid.')],
+        [/^45 days: on hold$/i, on(OA, '45 days: on hold', 'Shows the on-hold email: these accounts are on hold as of today.')],
+        [/^everyone at that stage$/i, on(OA, 'Everyone at that stage', 'Every account that has reached that day and not moved on. Use it for a first or catch-up email.')],
+        [/^reaching it today only$/i, on(OA, 'Reaching it today only', 'Only the accounts whose day 40 (or day 45) is today. This is what the daily email will send once it runs by itself.')],
+        [/^email the draft to$|^sending/i, on(OA, 'Email the draft to', 'Sends the draft below from your own Outlook to the addresses in the box, with the Excel files attached. The account managers are not emailed.')],
+        [/^download the excel files$/i, on(OA, 'Download the Excel files', 'One Excel file per account manager, with a sheet for each of their accounts.')],
+        [/^add ai notes$|^write the ai notes again$/i, on(OA, 'AI notes', 'Has Claude add three to five short points at the top of the email, written from the figures in the draft. Optional; it needs the key.')],
+        [/^take the notes out$/i, on(OA, 'Take the notes out', 'Removes the AI notes from the draft.')],
+        [/^choose files/i, on(OI, 'Choose files', 'Pick a customer email (or its attachments) from your computer instead of dragging it in.')],
+        [/^read again$|^try again$|^ai reading/i, on(OI, 'Read again', 'Has the AI read the same email again from the start.')],
+        [/^\+ add line$/i, on(OI, 'Add line', 'Adds an empty line to the draft order for you to fill in.')],
+        [/^create sales order in wiise$/i, on(OI, 'Create sales order in Wiise', 'Creates the sales order in Wiise from the draft as it stands, after a last check. This is the one step that writes to Wiise.')],
+        [/^customer rule books$|^start rule book$|^save rules$/i, on(OI, 'Customer rule books', 'Standing rules the AI follows for a customer\u2019s emails.')],
+        [/^use the stock item instead$/i, on(OI, 'Use the stock item instead', 'Swaps the line to the matching stocked item.')],
+        [/^use this cost and price$/i, on(OI, 'Use this cost and price', 'Takes the cost and price shown for this line.')],
+        [/^set as default$/i, on(OI, 'Set as default', 'Remembers this choice for the customer, so the next email from them is read the same way.')],
+        [/^email$/i, on(OI, 'Email', 'Emails the document for this order. In the trial it goes only to the test address.')],
+        [/^export to excel$/i, on(['orderInbox', 'aiBot'], 'Export to Excel', 'Saves the history shown as an Excel file.')],
+        [/^clear history$/i, on(OI, 'Clear history', 'Removes the history list on this tab after a confirmation. Orders already in Wiise are not touched.')],
+        [/^open wiise sign-in$/i, on(OI, 'Open Wiise sign-in', 'Opens the Wiise sign-in for the local robot that prints and emails documents.')],
+        [/^send$/i, on(AB, 'Send', 'Sends your message to the AI Bot.')],
+        [/^continue to items$/i, on(AB, 'Continue to items', 'Moves on from the customer details to choosing items.')],
+        [/change customer$/i, on(AB, 'Change customer', 'Goes back to pick a different customer.')],
+        [/^add to (the quote|order)$/i, on(AB, 'Add to the quote', 'Adds this item to the live quote in Wiise for this customer.')],
+        [/^more info$|^see it$/i, on(AB, 'More info', 'Shows more about this item.')],
+        [/^delivery$|^pick up$/i, on(AB, 'Delivery or pick up', 'How the customer wants to get the goods.')],
+        [/^payment received$|^not paid$|^not yet$/i, on(AB, 'Payment', 'Records whether the customer has paid.')],
+        [/^yes, place the order$/i, on(AB, 'Place the order', 'Turns the quote into a sales order in Wiise.')],
+        [/^all done, end this order$|^start again$/i, on(AB, 'Start again', 'Ends this chat and goes back to the first step for the next customer.')],
+        [/^keep the quote and start again$/i, on(AB, 'Keep the quote and start again', 'Leaves the quote in Wiise and starts a new chat.')],
+        [/^delete the quote and start again$/i, on(AB, 'Delete the quote and start again', 'Deletes the quote in Wiise and starts a new chat.')],
+        [/^unlock$/i, on(AB, 'Unlock', 'Unlocks the AI Bot on this screen.')]
+    );
+    GROUPS['Orders'] = B('Orders', 'Taking orders with AI help: the Order Inbox turns a customer email into a sales order, the AI Bot is a sales chat that quotes and orders. On trial, visible to the owner only.');
+
     // ---- Lookup ----
     const text = el => (el.textContent || '').replace(/[▲▼⇅]/g, '').replace(/\s+/g, ' ').trim();
     const matchList = (list, t, tab) => {
@@ -504,6 +625,8 @@
         const grp = target.closest('.sidebar .group-label, #tabStrip .ts-group');
         if (grp) return GROUPS[text(grp)] || B(text(grp), 'A group of tabs.');
         if (target.closest('.sidebar .brand')) return B('Sales Analytics', 'Sales reporting read live from Wiise (Business Central), or from the automatic snapshots.');
+        // The AI model window (owner only): it sits outside every tab
+        if (target.closest('#aimCard')) { const tt = target.closest('[title]'); return tt && tt.title ? B(text(tt).slice(0, 60) || 'AI models', tt.title) : B('AI models', 'Which Claude model each AI part of the tool uses, the key each one runs on and where that key is kept, this month\u2019s cost, a history per key and a side-by-side test. A change is used from the very next AI call. Only you see this window.'); }
         // Badges and run-rate bits
         const badge = target.closest('.badge');
         if (badge) { const h = matchList(BADGES, text(badge), tab); if (h) return h; }

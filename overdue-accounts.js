@@ -41,6 +41,12 @@
 (function () {
     "use strict";
     const WARN_DAYS = 10, HOLD_DAYS = 5, AR_MAIL = "accountsreceivable@vicair.com.au", MAIL_DOMAIN = "vicair.com.au";
+    // Faik, 2026-12-10: accounts 2420 and 2302 are never put on hold, and accounts whose Salesperson Code is CLOSED or
+    // INACTIVE are not touched. They stay on the list (stage "Left out") but are in no email and will never be blocked.
+    const NEVER_HOLD = new Set(["2420", "2302"]), LEAVE_CODES = new Set(["CLOSED", "INACTIVE"]);
+    // Account managers by code, as given by Faik 2026-12-10 (the Daily Snapshot recipients). Used when Wiise's own
+    // Salespersons/Purchasers list cannot be read or does not have the code; Wiise's name wins when it has one.
+    const KNOWN_MANAGERS = { DW: "Daniel Wood", PW: "Peter Wood", CB: "Corey Bell", PB: "Peter Burrows", SM: "Sebastian Mackiewicz", NP: "Nathan Plose", KC: "Kaleb Corben", RR: "Richard Rainford" };
     const HOLD_NOTE = "A/C PLACED ON HOLD DUE TO THE OVERDUE INVOICES";
     const $ = id => document.getElementById(id);
     const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -56,9 +62,10 @@
         hold:    { label: "Day 45: on hold",          tint: "k-gpp",  tip: "Day 45 has been reached: the account is due to be on hold." },
         warn:    { label: "Day 40: warning",          tint: "k-loc",  tip: "Day 40 has been reached, day 45 has not: the account manager has 5 days to get it paid." },
         overdue: { label: "Overdue, before day 40",   tint: "k-avg",  tip: "Past its due date but not yet 10 days past it." },
+        skip:    { label: "Left out: never on hold",   tint: "k-inv",  tip: "Account 2420 or 2302, or an account whose Salesperson Code is CLOSED or INACTIVE. Listed for information only: not in the emails and never put on hold." },
         credit:  { label: "Overdue balance is a credit", tint: "k-inv", tip: "Nothing overdue is owed: payments or credit notes that are not applied make the overdue balance less than $0. Not in the emails." },
     };
-    const STAGE_ORDER = ["hold", "warn", "overdue", "credit"];
+    const STAGE_ORDER = ["hold", "warn", "overdue", "skip", "credit"];
 
     // ---------------------------------------------------------------
     // build(raw, today, holidays) → model. Pure: no page, no Wiise.
@@ -72,9 +79,9 @@
         const roll = iso => { let d = iso; for (let i = 0; i < 30 && off(d); i++) d = addDays(d, 1); return d; };
         const cust = new Map((raw.cust || []).map(c => [String(c.number), c]));
         const people = new Map();
-        for (const p of raw.sp || []) {
+        for (const p of Object.keys(KNOWN_MANAGERS).map(k => ({ code: k, name: KNOWN_MANAGERS[k], email: "" })).concat(raw.sp || [])) {
             const code = String(p.code || "").trim().toUpperCase(); if (!code) continue;
-            const name = String(p.name || "").trim(), parts = name.toLowerCase().replace(/[^a-z\s'-]/g, "").split(/\s+/).filter(Boolean);
+            const name = String(p.name || "").trim() || (people.get(code) || {}).name || "", parts = name.toLowerCase().replace(/[^a-z\s'-]/g, "").split(/\s+/).filter(Boolean);
             let email = String(p.email || "").trim().toLowerCase(), guessed = false;
             // A code is a person when it is the initials of the name (DW = Daniel Wood). Wiise also has codes that are not
             // people (CLOSED, INACTIVE, NO AM = "No Account Manager Required"): nobody is emailed for those.
@@ -109,14 +116,15 @@
             if (oldest) {
                 a.warnDay = roll(addDays(oldest.due, WARN_DAYS)); a.holdDay = roll(addDays(a.warnDay, HOLD_DAYS));
                 a.stage = today >= a.holdDay ? "hold" : today >= a.warnDay ? "warn" : "overdue";
+                if (NEVER_HOLD.has(no) || LEAVE_CODES.has(a.code)) a.stage = "skip";
             }
             accounts.push(a);
         }
         accounts.sort((x, y) => STAGE_ORDER.indexOf(x.stage) - STAGE_ORDER.indexOf(y.stage) || y.overdueBal - x.overdueBal);
         const tot = f => { const l = accounts.filter(f); return { n: l.length, amt: l.reduce((t, a) => t + cents(a.overdueBal), 0) / 100 }; };
         return { today, accounts, people, sp, workingDay: !off(today),
-            all: tot(() => true), hold: tot(a => a.stage === "hold"), warn: tot(a => a.stage === "warn"), overdue: tot(a => a.stage === "overdue"), credit: tot(a => a.stage === "credit"),
-            noMgr: tot(a => a.stage !== "credit" && (!a.sp || !a.sp.email)), notBlocked: tot(a => a.stage === "hold" && a.blocked !== "All") };
+            all: tot(() => true), hold: tot(a => a.stage === "hold"), warn: tot(a => a.stage === "warn"), overdue: tot(a => a.stage === "overdue"), credit: tot(a => a.stage === "credit"), skip: tot(a => a.stage === "skip"),
+            noMgr: tot(a => a.stage !== "credit" && a.stage !== "skip" && (!a.sp || !a.sp.email)), notBlocked: tot(a => a.stage === "hold" && a.blocked !== "All") };
     }
 
     // The accounts one email covers, grouped by account manager.
@@ -344,8 +352,8 @@
         const key = aiKey(), M = S.model, dis = AI.busy || !M ? " disabled" : "", me = myMail();
         const mm = M ? mailOf(M, S.mail.kind, S.mail.scope) : null, hasNotes = AI.notes && AI.notesFor === mailKey();
         const pill = (attr, v, cur, label) => '<button type="button" class="gp-filter-btn' + (v === cur ? " active" : "") + '" data-oa-' + attr + '="' + v + '">' + label + "</button>";
-        let ctl = pill("kind", "40", S.mail.kind, "40 days: warning") + pill("kind", "45", S.mail.kind, "45 days: on hold")
-            + '<span class="lbl">Accounts</span>' + pill("scope", "all", S.mail.scope, "Everyone at that stage") + pill("scope", "today", S.mail.scope, "Reaching it today only");
+        let ctl = '<span id="oaKind">' + pill("kind", "40", S.mail.kind, "40 days: warning") + pill("kind", "45", S.mail.kind, "45 days: on hold") + "</span>"
+            + '<span class="lbl">Accounts</span><span id="oaScope">' + pill("scope", "all", S.mail.scope, "Everyone at that stage") + pill("scope", "today", S.mail.scope, "Reaching it today only") + "</span>";
         let row2 = '<button type="button" class="more-btn go" data-oa-ai="send"' + dis + ' title="Sends the draft below from your own Outlook to the addresses in the box, with the Excel files attached. The account managers are not emailed.">' + (AI.busy === "send" ? "Sending…" : "Email the draft to") + "</button>"
             + '<input type="text" id="oaTo" class="mini-select" value="' + escapeAttr(sendToText()) + '" placeholder="name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Who gets the test email. It starts with your own address; change it or add others, separated by a comma."' + (AI.busy ? " disabled" : "") + ">"
             + '<button type="button" class="more-btn" data-oa-ai="xlsx"' + dis + ">Download the Excel files</button>";
@@ -378,6 +386,7 @@
         #oaRoot .panel-header { align-items:baseline; }
         #oaRoot .panel-header h2 { margin-bottom:0; }
         #oaRoot .oa-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; gap:8px 10px; }
+        #oaKind, #oaScope { display:inline-flex; flex-wrap:wrap; gap:6px; }
         #oaRoot .oa-ctl { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-left:auto; }
         #oaRoot .lbl { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; opacity:.7; margin-left:8px; }
         #oaRoot .oa-bar input[type=text] { width:270px; max-width:100%; } #oaRoot .oa-bar input[type=password] { width:300px; max-width:100%; }
@@ -389,7 +398,7 @@
         @media (max-width: 1300px) { #oaRoot .kpi-row.oa-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
         #oaRoot .oa-tiles .kpi { cursor:pointer; } #oaRoot .oa-tiles.has-pick .kpi:not(.active) { opacity:.5; } #oaRoot .oa-tiles .kpi.active { outline:3px solid #ffd54f; outline-offset:1px; }
         #oaRoot .oa-st { display:inline-block; padding:1px 8px; border-radius:9px; font-size:10.5px; font-weight:700; background:rgba(128,128,128,.18); white-space:nowrap; }
-        #oaRoot .oa-st.s-hold { background:#fde0e0; color:#b71c1c; } #oaRoot .oa-st.s-warn { background:#fff3e0; color:#e65100; } #oaRoot .oa-st.s-credit { background:#e8f5e9; color:#1b5e20; }
+        #oaRoot .oa-st.s-hold { background:#fde0e0; color:#b71c1c; } #oaRoot .oa-st.s-warn { background:#fff3e0; color:#e65100; } #oaRoot .oa-st.s-credit { background:#e8f5e9; color:#1b5e20; } #oaRoot .oa-st.s-skip { background:rgba(128,128,128,.18); }
         #oaRoot td.oa-detail { white-space:normal; padding:10px 16px 14px 34px; background:rgba(128,128,128,.06); }
         #oaRoot table.oa-sub { border-collapse:collapse; font-size:12px; } #oaRoot table.oa-sub td, #oaRoot table.oa-sub th { padding:3px 12px 3px 0; text-align:left; } #oaRoot table.oa-sub .num { text-align:right; }
         #oaRoot table.ds-table td { vertical-align:top; }
@@ -462,7 +471,7 @@
 
         const tile = (k, tint, label, v, sub) => `<div class="kpi ${tint}${k && S.f.stage === k ? " active" : ""}"${k ? ' data-oa-tile="' + k + '"' : ' style="cursor:default;"'} title="${escapeAttr(k ? STAGES[k].tip + " Click to show only these." : "")}"><div class="label">${label}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`;
         $("oaTiles").classList.toggle("has-pick", !!S.f.stage);
-        $("oaTiles").innerHTML = tile("", "k-rev", "Overdue Accounts", fmtMoneyFull(M.all.amt), plural(M.all.n, "account") + " with an overdue balance")
+        $("oaTiles").innerHTML = tile("", "k-rev", "Overdue Accounts", fmtMoneyFull(M.all.amt), plural(M.all.n, "account") + " with an overdue balance" + (M.skip.n ? " · " + fmtInt(M.skip.n) + " left out" : ""))
             + tile("overdue", "k-avg", "Before Day 40", fmtMoneyFull(M.overdue.amt), plural(M.overdue.n, "account"))
             + tile("warn", "k-loc", "Day 40: Warning", fmtMoneyFull(M.warn.amt), plural(M.warn.n, "account") + " · on hold within 5 days")
             + tile("hold", "k-gpp", "Day 45: On Hold", fmtMoneyFull(M.hold.amt), plural(M.hold.n, "account") + " · " + fmtInt(M.notBlocked.n) + " not Blocked = All yet")
