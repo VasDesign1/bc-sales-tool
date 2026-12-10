@@ -178,7 +178,7 @@
         const ROBOT_KEYS = { tradeAc: { id: "tradeAcRobot", name: "Trade A/C 2420 (robot)", key: "trade-ac-2420-robot", where: "GitHub secret (accounts robot, every working morning)", same: "tradeAc" },
             overdueAc: { id: "overdueAcRobot", name: "Overdue Accounts (robot)", key: "overdue-accounts-robot", where: "GitHub secret (accounts robot, 1 PM on overdue days)", same: "overdueAc" } };
         const KEYS = [].concat.apply([], TOOLS.map(t => [{ id: t.id, tool: t }].concat(ROBOT_KEYS[t.id] || []))).concat([{ id: "test", name: "Test key", key: "sales-tool-test-browser", where: "Your browser (the \"AI: my test key\" switch)" }]);
-        const UI = { open: false, sort: { main: null, hist: { col: "ts", dir: -1 } }, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "" };
+        const UI = { open: false, sort: { main: null, hist: { col: "ts", dir: -1 } }, hist: null, histErr: "", histBusy: false, relay: {}, pane: null, msg: {}, keyEdit: false, keyMsg: "", range: { kind: "month", from: "", to: "" } };
         const month = () => new Date().toISOString().slice(0, 7);      // calendar month, UTC, as the Claude Console counts
         const money = n => "US$" + (n || 0).toFixed(n > 0 && n < 0.995 ? 3 : 2);
         const when = ts => { const d = new Date(ts); return isNaN(d) ? String(ts || "") : d.toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }); };
@@ -217,11 +217,26 @@
         }
         const rowsOf = key => (UI.hist || []).filter(r => r.key === key);
         const sum = rows => rows.reduce((a, r) => a + (r.usd || 0), 0);
+        // The period picked at the top right of the window (Faik, 2026-12-10). It filters the cost column and every
+        // History list. Days are counted in the computer's own time (Melbourne).
+        const RANGES = [["week", "This week"], ["month", "This month"], ["lastMonth", "Last month"], ["fy", "This financial year"], ["year", "This year"], ["all", "All time"], ["custom", "Custom dates"]];
+        function rangeNow() {
+            const k = UI.range.kind, n = new Date(), d0 = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+            if (k === "week") return [new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() - ((d0.getDay() + 6) % 7)), null];      // from Monday
+            if (k === "month") return [new Date(n.getFullYear(), n.getMonth(), 1), null];
+            if (k === "lastMonth") return [new Date(n.getFullYear(), n.getMonth() - 1, 1), new Date(n.getFullYear(), n.getMonth(), 1)];
+            if (k === "fy") return [new Date(n.getMonth() >= 6 ? n.getFullYear() : n.getFullYear() - 1, 6, 1), null];
+            if (k === "year") return [new Date(n.getFullYear(), 0, 1), null];
+            if (k === "custom") { const f = UI.range.from ? new Date(UI.range.from + "T00:00:00") : null, t = UI.range.to ? new Date(UI.range.to + "T00:00:00") : null; if (t) t.setDate(t.getDate() + 1); return [f, t]; }
+            return [null, null];
+        }
+        const inRange = rows => { const r = rangeNow(); return rows.filter(x => { const t = new Date(x.ts); return !isNaN(t) && (!r[0] || t >= r[0]) && (!r[1] || t < r[1]); }); };
+        const rangeLabel = () => UI.range.kind === "custom" ? "in the dates picked" : (RANGES.find(x => x[0] === UI.range.kind) || ["", ""])[1].toLowerCase();
         // Sortable headers: click a header to sort by it, click again to turn the order round (the arrow shows which way).
         const th = (t, c, label, num) => { const s = UI.sort[t], on = !!s && s.col === c; return "<th" + (num ? ' class="num"' : "") + ' data-aim="sort" data-t="' + t + '" data-c="' + c + '" style="cursor:pointer;user-select:none;white-space:nowrap;" title="Click to sort by this column; click again to turn the order round"' + (on ? ' aria-sort="' + (s.dir > 0 ? "ascending" : "descending") + '"' : "") + ">" + label + (on ? (s.dir > 0 ? " ▲" : " ▼") : "") + "</th>"; };
         const cmp = (a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a == null ? "" : a).localeCompare(String(b == null ? "" : b), undefined, { numeric: true, sensitivity: "base" });
         const sorted = (list, t, val) => { const s = UI.sort[t]; return s ? list.map((x, i) => [x, i]).sort((a, b) => cmp(val(a[0], s.col), val(b[0], s.col)) * s.dir || a[1] - b[1]).map(x => x[0]) : list; };
-        const mainVal = (k, c) => c === "name" ? (k.tool ? k.tool.name : k.name) : c === "key" ? (k.tool ? k.tool.key : k.key) : c === "where" ? (k.tool ? k.tool.where : k.where) : c === "model" ? (k.tool ? nameOf(model(k.id)) : "") : sum(rowsOf(k.id).filter(r => String(r.ts).slice(0, 7) === month()));
+        const mainVal = (k, c) => c === "name" ? (k.tool ? k.tool.name : k.name) : c === "key" ? (k.tool ? k.tool.key : k.key) : c === "where" ? (k.tool ? k.tool.where : k.where) : c === "model" ? (k.tool ? nameOf(model(k.id)) : "") : sum(inRange(rowsOf(k.id)));
         const histVal = (r, c) => c === "ts" ? String(r.ts) : c === "who" ? who(r.who) : c === "what" ? r.what : c === "model" ? nameOf(r.model) : (r.usd || 0);
 
         // ---- tests ----
@@ -273,7 +288,7 @@
             + "#aimCard code{font-family:Consolas,Menlo,monospace;font-size:12.5px;background:var(--aim-soft);padding:1px 6px;border-radius:5px;}"
             + "#aimCard button,#aimCard select,#aimCard input[type=password]{font:inherit;font-size:12.5px;color:var(--aim-ink);background:var(--aim-soft);border:1px solid var(--aim-line);border-radius:7px;padding:5px 10px;}"
             + "#aimCard button{cursor:pointer;font-weight:600;}#aimCard button:hover:not(:disabled){filter:brightness(1.08);}#aimCard button:disabled{opacity:.5;cursor:default;}#aimCard button.go{background:var(--aim-ink);color:var(--aim-bg);border-color:var(--aim-ink);}"
-            + "#aimCard .aim-x{float:right;font-size:16px;line-height:1;padding:5px 10px;}#aimCard .aim-ok{color:#2e7d32;font-weight:700;}#aimCard .aim-bad{color:#c62828;font-weight:700;}"
+            + "#aimCard .aim-range{float:right;margin-right:14px;white-space:nowrap;}#aimCard .aim-range input[type=date]{font:inherit;font-size:12.5px;color:var(--aim-ink);background:var(--aim-soft);border:1px solid var(--aim-line);border-radius:7px;padding:4px 8px;}#aimCard .aim-x{float:right;font-size:16px;line-height:1;padding:5px 10px;}#aimCard .aim-ok{color:#2e7d32;font-weight:700;}#aimCard .aim-bad{color:#c62828;font-weight:700;}"
             + "#aimCard .aim-cols{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;}#aimCard .aim-col{flex:1 1 480px;min-width:0;border:1px solid var(--aim-line);border-radius:10px;overflow:hidden;}"
             + "#aimCard .aim-col-h{padding:9px 14px;background:var(--aim-soft);font-weight:700;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline;}#aimCard .aim-col-h span{font-weight:400;opacity:.8;font-size:12.5px;}"
             + "#aimCard .aim-col-b{padding:12px 14px;overflow:auto;max-height:64vh;}#aimCard ul.aim-points{margin:0;padding-left:22px;}#aimCard ul.aim-points li{margin:0 0 7px;}"
@@ -287,7 +302,8 @@
                 w = document.createElement("div"); w.id = "aimWrap"; w.innerHTML = '<div id="aimCard" role="dialog" aria-label="AI models"></div>'; document.body.appendChild(w);
                 w.addEventListener("mousedown", ev => { if (ev.target === w) close(); });
                 w.addEventListener("click", ev => { const el = ev.target.closest && ev.target.closest("[data-aim]"); if (el) act(el.dataset.aim, el); });
-                w.addEventListener("change", ev => { const el = ev.target; if (el.dataset && el.dataset.aimModel) setModel(el.dataset.aimModel, el.value); else if (el.name === "aimChoice" && UI.pane) UI.pane.choice = el.value; });
+                w.addEventListener("change", ev => { const el = ev.target; if (el.dataset && el.dataset.aimModel) setModel(el.dataset.aimModel, el.value); else if (el.name === "aimChoice" && UI.pane) UI.pane.choice = el.value;
+                    else if (el.id === "aimRange") { UI.range.kind = el.value; draw(); } else if (el.id === "aimFrom") { UI.range.from = el.value; draw(); } else if (el.id === "aimTo") { UI.range.to = el.value; draw(); } });
                 document.addEventListener("keydown", ev => { if (ev.key === "Escape" && UI.open) close(); });
             }
             return w;
@@ -301,8 +317,8 @@
         }
         function costCell(k) {
             if (!UI.hist) return UI.histErr ? '<span class="aim-bad" title="' + esc(UI.histErr) + '">not read</span>' : '<span class="aim-dim">reading…</span>';
-            const rows = rowsOf(k.id), mo = rows.filter(r => String(r.ts).slice(0, 7) === month());
-            let h = "<strong>" + money(sum(mo)) + '</strong><div class="aim-dim">' + mo.length + (mo.length === 1 ? " record" : " records") + " this month · " + money(sum(rows)) + " in all</div>";
+            const rows = rowsOf(k.id), mo = inRange(rows);
+            let h = "<strong>" + money(sum(mo)) + '</strong><div class="aim-dim">' + mo.length + (mo.length === 1 ? " record " : " records ") + rangeLabel() + (UI.range.kind === "all" ? "" : " · " + money(sum(rows)) + " in all") + "</div>";
             const rl = k.tool && UI.relay[k.id];
             if (rl) h += '<div class="aim-dim" title="What the Cloudflare worker itself has counted this calendar month">' + (rl.error ? "relay counter: " + esc(rl.error) : "relay counter: " + money(rl.total || 0) + (rl.cap ? " of US$" + rl.cap : "")) + "</div>";
             return h;
@@ -323,7 +339,10 @@
             const keyState = k => k.id === "test" ? (testKey ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>')
                 : k.id === "tradeAc" ? (tradeKey ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>')
                 : k.id === "overdueAc" ? (ls(OVERDUE_KEY) ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>') : "";
-            let h = '<button type="button" class="aim-x" data-aim="close" title="Close">✕</button><h3>AI models</h3>'
+            let h = '<button type="button" class="aim-x" data-aim="close" title="Close">✕</button>'
+                + '<div class="aim-range"><span class="aim-dim">Costs and history for</span> <select id="aimRange" title="The period the cost column and every History list cover">' + RANGES.map(x => '<option value="' + x[0] + '"' + (UI.range.kind === x[0] ? " selected" : "") + ">" + x[1] + "</option>").join("") + "</select>"
+                + (UI.range.kind === "custom" ? ' <input type="date" id="aimFrom" value="' + esc(UI.range.from) + '" title="First day"> <span class="aim-dim">to</span> <input type="date" id="aimTo" value="' + esc(UI.range.to) + '" title="Last day">' : "") + "</div>"
+                + '<h3>AI models</h3>'
                 + '<div class="aim-dim" style="margin-top:4px;">Only you see this window. A change is used from the very next AI call; a test never changes it. '
                 + (set && set.updatedAt ? "Last changed " + esc(when(set.updatedAt)) + " by " + esc(who(set.updatedBy)) + "." : "Nothing has been changed yet: every part is on Opus 5.5.")
                 + (ST.err ? ' <span class="aim-bad">The setting could not be read just now (' + esc(ST.err) + ").</span>" : "") + "</div>"
@@ -340,7 +359,7 @@
             });
             h += "</tbody></table>"
                 + '<div class="aim-dim" style="margin-top:10px;">Fable 5.2 costs twice what Opus 5.5 does (US$8 in / US$40 out per million tokens against US$4 / US$20). The cost figures here are worked out from each answer\'s token count; the true bill, and creating or deleting keys, is in the '
-                + '<a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color:inherit;">Claude Console</a>. Costs are counted per calendar month (UTC), as the Console does.</div>'
+                + '<a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener" style="color:inherit;">Claude Console</a>. Costs are for the period picked at the top right, by Melbourne days; the Console counts its months in UTC, so a call near midnight on the last day of a month can land in different months.</div>'
                 + '<div id="aimPane">' + paneHtml() + "</div>";
             card.innerHTML = h; card.scrollTop = keep;
         }
@@ -350,11 +369,13 @@
             const shut = '<button type="button" class="aim-pane-x" data-aim="paneClose" title="Put this away again">Close ✕</button>';
             if (p.kind === "hist") {
                 if (!UI.hist) return shut + "<h4>History: " + esc(label) + '</h4><div class="aim-dim">' + (UI.histErr ? "The history could not be read: " + esc(UI.histErr) : "Reading…") + "</div>";
-                const rows = sorted(rowsOf(p.key).concat(p.key === "orderInbox" ? rowsOf("old") : []).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), "hist", histVal);
-                return shut + "<h4>History: " + esc(label) + ' <span class="aim-dim" style="font-weight:400;">' + rows.length + (rows.length === 1 ? " record" : " records") + " · " + money(sum(rows)) + " in all</span></h4>"
+                const every = rowsOf(p.key).concat(p.key === "orderInbox" ? rowsOf("old") : []);
+                const rows = sorted(inRange(every).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), "hist", histVal);
+                return shut + "<h4>History: " + esc(label) + ' <span class="aim-dim" style="font-weight:400;">' + rows.length + (rows.length === 1 ? " record " : " records ") + rangeLabel() + " · " + money(sum(rows)) + (UI.range.kind === "all" ? "" : " &nbsp;(" + every.length + " in all, " + money(sum(every)) + ")") + "</span></h4>"
                     + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr>' + th("hist", "ts", "When") + th("hist", "who", "By") + th("hist", "what", "What") + th("hist", "model", "Model") + th("hist", "usd", "Cost", true) + "</tr></thead><tbody>"
                         + rows.slice(0, 500).map(r => "<tr><td style=\"white-space:nowrap;\">" + esc(when(r.ts)) + "</td><td>" + esc(who(r.who)) + "</td><td>" + esc(r.what) + (r.key === "old" ? ' <span class="aim-dim">(old browser key "order-inbox")</span>' : "") + (r.test && p.key !== "test" ? ' <span class="aim-dim">(test)</span>' : "") + "</td><td>" + esc(nameOf(r.model)) + '</td><td class="num">' + money(r.usd) + "</td></tr>").join("")
                         + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The first 500 in this order are shown.</div>' : "")
+                        : every.length ? '<div class="aim-dim">Nothing recorded ' + rangeLabel() + ". Pick another period at the top right of the window.</div>"
                         : '<div class="aim-dim">Nothing recorded yet.' + (/^(tradeAc|overdueAc)(Robot)?$|^dailyEmail$/.test(p.key) ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
             }
             const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : p.tool === "overdueAc" ? "Paid by the Overdue Accounts key saved in this browser (overdue-accounts)." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
