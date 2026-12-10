@@ -814,10 +814,12 @@
                 + '<button type="button" class="more-btn go" data-ta-ai="save">Save key</button>' + (key ? '<button type="button" class="more-btn" data-ta-ai="cancel">Cancel</button>' : "");
             body += '<div>This needs a Claude API key. It is kept only in this browser on this computer: it is not in the tool\'s code, not in SharePoint, and is sent nowhere but to Claude itself.</div>';
         } else {
-            ctl = '<button type="button" class="more-btn' + (AI.out ? "" : " go") + '" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ' title="Have the AI write a to-do list for accounts from the figures on this page">' + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
-                + (AI.out ? '<button type="button" class="more-btn go" data-ta-ai="send"' + dis + ' title="Sends the summary below from your own Outlook to the addresses in the box, with the Excel list attached">' + (AI.busy === "send" ? "Sending…" : "Email it to") + "</button>"
-                    + '<input type="text" id="taAiTo" class="mini-select" value="' + escapeAttr(sendToText()) + '" placeholder="name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Who gets the email. It starts with your own address; change it or add others, separated by a comma."' + dis + ">"
-                    + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
+            // Same row, in the same order, as the Overdue Accounts panel (Faik, 2026-12-10): email, address box, Excel, AI, key.
+            // Every button is always there; Email waits for the summary, since the summary is the email.
+            ctl = '<button type="button" class="more-btn go" data-ta-ai="send"' + (AI.out && !AI.busy ? "" : " disabled") + ' title="' + (AI.out ? "Sends the summary below from your own Outlook to the addresses in the box, with the Excel list attached" : "Write the summary first: the summary is the email") + '">' + (AI.busy === "send" ? "Sending…" : "Email it to") + "</button>"
+                + '<input type="text" id="taAiTo" class="mini-select" value="' + escapeAttr(sendToText()) + '" placeholder="name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Who gets the email. It starts with your own address; change it or add others, separated by a comma."' + dis + ">"
+                + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + (M && !AI.busy ? "" : " disabled") + ">Download the Excel list</button>"
+                + '<button type="button" class="more-btn" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ' title="Have the AI write a to-do list for accounts from the figures on this page">' + ((AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write the AI summary again" : "Write the AI summary")) + "</button>"
                 + '<button type="button" class="more-btn" data-ta-ai="change"' + dis + ' title="Key ending …' + escapeAttr(key.slice(-4)) + ', kept only in this browser">Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button>";
         }
         // The robot (scripts/accounts-emails.js) sends this same summary every working morning (Faik, 2026-12-10).

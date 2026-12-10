@@ -562,7 +562,7 @@
         [/^who is ordering\?$/i, on(AB, 'Who is ordering?', 'Pick the customer first. Prices, the quote and the order are all made for that customer.')]
     );
     BTNS.unshift(
-        [/^write the summary$|^write it again$|^writing/i, on(TA, 'Write the summary', 'Sends the open entries and the matches on this page to Claude, which writes the to-do list. It takes up to a minute and costs a few cents on your key.')],
+        [/^write the (ai )?summary( again)?$|^write it again$|^writing/i, on(TA, 'Write the AI summary', 'Sends the open entries and the matches on this page to Claude, which writes the to-do list. It takes up to a minute and costs a few cents on your key.')],
         [/^email it to$|^sending/i, on(TA, 'Email it to', 'Sends the summary below from your own Outlook to the addresses in the box, with the Excel list attached.')],
         [/^download the excel list$/i, on(TA, 'Download the Excel list', 'The same Excel file the email carries: everything open, the pairs to apply, and the totals by reason.')],
         [/^(show|hide) the full history$/i, on(TA, 'Full history', 'Opens or closes the list of every entry on the account, settled ones included.')],
