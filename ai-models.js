@@ -55,6 +55,7 @@
         { id: "orderInbox", name: "Order Inbox", key: "order-inbox-relay", where: "Cloudflare worker order-inbox-ai", relay: "https://order-inbox-ai.gym-tracker-ai.workers.dev" },
         { id: "aiBot", name: "AI Bot", key: "ai-bot-relay", where: "Cloudflare worker ai-bot-relay", relay: "https://ai-bot-relay.gym-tracker-ai.workers.dev" },
         { id: "tradeAc", name: "Trade A/C 2420 summary", key: "trade-ac-2420", where: "Your browser (pasted in the Trade A/C tab)", test: true },
+        { id: "overdueAc", name: "Overdue Accounts email notes", key: "overdue-accounts", where: "Your browser (pasted in the Overdue Accounts tab)" },
         { id: "dailyEmail", name: "Daily Snapshot email", key: "sales-daily-email", where: "GitHub secret (morning robot)", test: true },
     ];
     const modelOf = id => MODELS.find(m => m.id === id) || null;
@@ -76,7 +77,7 @@
     // ------------------------------------------------------------------
     core._browser = function (win) {
         const G = "https://graph.microsoft.com/v1.0";
-        const TKEY = "bcstAiTestKey", TRADE_KEY = "bcstTradeAcAiKey";
+        const TKEY = "bcstAiTestKey", TRADE_KEY = "bcstTradeAcAiKey", OVERDUE_KEY = "bcstOverdueAiKey";
         const RELAY_LIVE = "2026-12-08T05:14:05";     // Order Inbox reads before this used the old browser key "order-inbox"
         const ST = { set: null, at: 0, failAt: 0, busy: null, err: "" };
         const esc = s => escapeHtml(s == null ? "" : String(s));
@@ -307,7 +308,8 @@
                 + (UI.msg[t.id] ? " " + UI.msg[t.id] : "");
             const testKey = ls(TKEY), tradeKey = ls(TRADE_KEY);
             const keyState = k => k.id === "test" ? (testKey ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>')
-                : k.id === "tradeAc" ? (tradeKey ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>') : "";
+                : k.id === "tradeAc" ? (tradeKey ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>')
+                : k.id === "overdueAc" ? (ls(OVERDUE_KEY) ? '<span class="aim-ok">saved in this browser</span>' : '<span class="aim-bad">not set in this browser</span>') : "";
             let h = '<button type="button" class="aim-x" data-aim="close" title="Close">✕</button><h3>AI models</h3>'
                 + '<div class="aim-dim" style="margin-top:4px;">Only you see this window. A change is used from the very next AI call; a test never changes it. '
                 + (set && set.updatedAt ? "Last changed " + esc(when(set.updatedAt)) + " by " + esc(who(set.updatedBy)) + "." : "Nothing has been changed yet: every part is on Opus 5.5.")
