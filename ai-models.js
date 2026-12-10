@@ -293,6 +293,13 @@
             if (rl) h += '<div class="aim-dim" title="What the Cloudflare worker itself has counted this calendar month">' + (rl.error ? "relay counter: " + esc(rl.error) : "relay counter: " + money(rl.total || 0) + (rl.cap ? " of US$" + rl.cap : "")) + "</div>";
             return h;
         }
+        // The test key has no model of its own: it runs the model of the tab it is switched on in. One line per tab that has the switch.
+        function testModels(hasKey) {
+            return [["orderInbox", "inbox", "Order Inbox"], ["aiBot", "bot", "AI Bot"]].map(x => {
+                const on = !!hasKey && ls("bcstAiMode_" + x[1]) === "test";
+                return '<div style="white-space:nowrap;">' + esc(x[2]) + ": <strong>" + esc(nameOf(model(x[0]))) + "</strong> " + (on ? '<span class="aim-ok">test key on</span>' : '<span class="aim-dim">test key off</span>') + "</div>";
+            }).join("") + '<div class="aim-dim" title="The Daily Snapshot Test in this window is also paid by the test key">Daily Snapshot Test: the model you pick</div>';
+        }
         function draw() {
             if (!UI.open) return;
             const w = wrap(), card = document.getElementById("aimCard"), keep = card.scrollTop, set = ST.set;
@@ -309,7 +316,7 @@
             sorted(KEYS, "main", mainVal).forEach(k => {
                 const t = k.tool;
                 h += "<tr><td><strong>" + esc(t ? t.name : k.name) + "</strong></td><td><code>" + esc(t ? t.key : k.key) + "</code></td><td>" + esc(t ? t.where : k.where) + (keyState(k) ? "<div>" + keyState(k) + "</div>" : "") + "</td>"
-                    + "<td>" + (t ? sel(t) : '<span class="aim-dim">The model of the tab it is switched on in</span>') + '</td><td class="num">' + costCell(k) + "</td>"
+                    + "<td>" + (t ? sel(t) : testModels(testKey)) + '</td><td class="num">' + costCell(k) + "</td>"
                     + '<td style="white-space:nowrap;"><button type="button" data-aim="hist" data-key="' + k.id + '">' + (UI.pane && UI.pane.kind === "hist" && UI.pane.key === k.id ? "Hide history" : "History") + "</button>" + (t && t.test ? ' <button type="button" class="go" data-aim="test" data-key="' + k.id + '">Test</button>' : "")
                     + (k.id === "test" ? ' <button type="button" data-aim="keyEdit">' + (testKey ? "Change key" : "Set key") + "</button>" : "") + "</td></tr>";
                 if (k.id === "test" && UI.keyEdit) h += '<tr><td></td><td colspan="5"><input type="password" id="aimKey" autocomplete="new-password" spellcheck="false" placeholder="Paste the test key here: sk-ant-…" style="width:320px;"> <button type="button" class="go" data-aim="keySave">Save</button>'
