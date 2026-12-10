@@ -2,7 +2,7 @@
 // accounts-emails.js — the two accounts emails, sent by the robot (Faik, 2026-12-10):
 //
 //   1. Daily Trade A/C 2420: the AI action summary with its Excel list, to
-//      accounts receivable. Every working day, 5 minutes after the Daily
+//      accounts receivable, CC the owner. Every working day, 5 minutes after the Daily
 //      Snapshot email (this workflow starts when that one finishes).
 //   2. Overdue Accounts: the 40-day warning and the 45-day on-hold email,
 //      To the account managers, CC the owner and accounts receivable, with
@@ -178,7 +178,7 @@ async function tradeEmail() {
     const a = await T.ai.ask(M);
     const chk = T.ai.checkOf(M, a.out);
     console.log("  balance " + fmtMoneyFull(M.balance) + " · summary by " + a.model + " · US$" + (a.usd || 0).toFixed(3));
-    return send({ subject: T.ai.subjectOf(M), html: T.ai.emailDoc(T.ai.summaryHtml(M, a.out, chk, T.state.at, COL)), to: [global.window.overdueAc.AR_MAIL], cc: [],
+    return send({ subject: T.ai.subjectOf(M), html: T.ai.emailDoc(T.ai.summaryHtml(M, a.out, chk, T.state.at, COL)), to: [global.window.overdueAc.AR_MAIL], cc: [OWNER],      // the owner is copied in (Faik, 2026-12-10)
         files: [{ name: T.ai.xlsxName(M), b64: b64(T.ai.workbookOf(M)) }] });
 }
 

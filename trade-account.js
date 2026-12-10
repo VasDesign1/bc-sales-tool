@@ -823,7 +823,7 @@
         // The robot (scripts/accounts-emails.js) sends this same summary every working morning (Faik, 2026-12-10).
         const arMail = (window.overdueAc && window.overdueAc.AR_MAIL) || "accountsreceivable@vicair.com.au";
         body = '<div class="ta-note" style="margin:0 0 10px;"><b>Live since 11 Dec 2026.</b> The robot writes this summary and emails it by itself every working morning, about 5 minutes after the Daily Snapshot email, with the Excel list attached. Not on weekends, public holidays or the Christmas shutdown. This panel is for looking and for sending a copy yourself: from here it goes only to the addresses in the box, and nothing is changed in Wiise.</div>'
-            + '<div style="line-height:1.6;margin:0 0 10px;"><b>The robot sends it</b> To: ' + esc(arMail) + (M ? "<br>Subject: " + esc(subjectOf(M)) + " &nbsp;·&nbsp; Attachments: 1 Excel file" : "") + "</div>" + body;
+            + '<div style="line-height:1.6;margin:0 0 10px;"><b>The robot sends it</b> To: ' + esc(arMail) + " &nbsp;·&nbsp; CC: " + esc(RESTRICTED_NAV_OWNER) + (M ? "<br>Subject: " + esc(subjectOf(M)) + " &nbsp;·&nbsp; Attachments: 1 Excel file" : "") + "</div>" + body;
         if (AI.err) body += '<div class="ta-note" style="margin:10px 0 0;">' + esc(AI.err) + "</div>";
         if (AI.note) body += '<div class="ta-note ta-ok" style="margin:10px 0 0;">' + esc(AI.note) + "</div>";
         if (AI.out && M && !AI.keyEdit) body += '<div class="ta-ai-prev">' + summaryHtml(M, AI.out, AI.chk, AI.at, pageColours()) + "</div>";
