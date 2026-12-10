@@ -408,6 +408,8 @@
         #taRoot .ta-ai .panel-header input[type=password] { width:300px; max-width:100%; }
         #taRoot .ta-ai-body { padding:12px 18px 16px; font-size:12.5px; }
         #taRoot .ta-ai-prev { margin-top:12px; max-height:640px; overflow:auto; border:1px solid rgba(128,128,128,.3); }
+        #taRoot .ta-ai-prev td, #taRoot .ta-ai-prev div { white-space:normal; overflow-wrap:anywhere; }
+        #taRoot .ta-ai .panel-header input[type=text] { width:270px; max-width:100%; }
     `;
     const plural = (n, w) => fmtInt(n) + " " + w + (n === 1 ? "" : "s");
     const signed = n => `<span class="${n < 0 ? "ta-neg" : "ta-pos"}">${fmtMoneyFull(n)}</span>`;
@@ -489,6 +491,8 @@
             const tr = e.target.closest("tr[data-ta-row]");
             if (tr) { const k = tr.dataset.taRow; if (S.open.has(k)) S.open.delete(k); else S.open.add(k); render(); }
         });
+        // the "also send to" box: remember what is typed without redrawing (a redraw would move the cursor)
+        root.addEventListener("input", e => { if (e.target.id === "taAiTo") { AI.to = e.target.value; try { localStorage.setItem(AI_TO, AI.to); } catch (_) { } } });
         const on = (id, ev, f) => $(id).addEventListener(ev, e => { f(e.target.value); render(); });
         on("taSide", "change", v => S.f.side = v); on("taBranch", "change", v => S.f.branch = v); on("taUser", "change", v => S.f.user = v); on("taSearch", "input", v => S.f.q = v);
         on("taHType", "change", v => S.h.type = v); on("taHState", "change", v => S.h.state = v); on("taHSearch", "input", v => { S.h.q = v; S.h.limit = 150; });
@@ -553,9 +557,13 @@
     //     scheduled robot can reuse them later for a daily email.
     // ---------------------------------------------------------------
     const AI_KEY = "bcstTradeAcAiKey", AI_MODEL = "claude-opus-5-5", AI_SDK = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
-    const AI = { busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null };
+    const AI_TO = "bcstTradeAcAiTo";
+    const AI = { busy: "", err: "", note: "", out: null, chk: null, at: "", keyEdit: false, drawn: null, to: (() => { try { return localStorage.getItem(AI_TO) || ""; } catch (e) { return ""; } })() };
     const aiKey = () => { try { return localStorage.getItem(AI_KEY) || ""; } catch (e) { return ""; } };
     const myMail = () => { try { const a = bcMsalInstance.getAllAccounts()[0]; return a ? String(a.username || "").toLowerCase() : ""; } catch (e) { return ""; } };
+    // Extra recipients typed next to "Email it to me" (Faik, 2026-12-10). Remembered in this browser.
+    const alsoTo = () => { const me = myMail(), all = String(AI.to || "").split(/[\s,;]+/).map(a => a.trim().toLowerCase()).filter(Boolean);
+        return { ok: [...new Set(all.filter(a => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a) && a !== me))], bad: all.filter(a => !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a)) }; };
     const r2 = n => cents(n) / 100;
     const openSorted = M => M.entries.filter(e => e.open).sort((a, b) => REASON_ORDER.indexOf(a.reason) - REASON_ORDER.indexOf(b.reason) || Math.abs(b.rem) - Math.abs(a.rem));
     const nosOf = (M, ids) => ids.map(id => (M.byId.get(id) || {}).no).filter(Boolean);
@@ -673,7 +681,7 @@
     // the whole message, a pale bordered card per part, generous gaps. Tables and inline styles only, so Outlook
     // draws it the same as the page. col = { page, ink } in #rrggbb (the tab's own colours); the same HTML is the
     // on-page preview and the body of the email.
-    const AI_WIDTH = 760;
+    const AI_WIDTH = 1200;      // as wide as the Daily Snapshot email; it narrows to fit a smaller window
     function pageColours() {
         const hex = (rgb, fb) => { const m = /(\d+)\D+(\d+)\D+(\d+)/.exec(rgb || ""); return m && !/,\s*0\)$/.test(rgb) ? "#" + [1, 2, 3].map(i => (+m[i]).toString(16).padStart(2, "0")).join("") : fb; };
         try { const cs = getComputedStyle(document.body); return { page: hex(cs.backgroundColor, "#ffffff"), ink: hex(cs.color, "#1f2430") }; } catch (e) { return { page: "#ffffff", ink: "#1f2430" }; }
@@ -737,17 +745,19 @@
     async function emailSummary() {
         const me = myMail();
         if (!me) throw new Error("You are not signed in.");
+        const also = alsoTo();
+        if (also.bad.length) throw new Error("Not an email address: " + also.bad.join(", ") + ". Fix it in the box and press Email again; nothing was sent.");
         const acc = bcMsalInstance.getAllAccounts()[0], scopes = ["https://graph.microsoft.com/Mail.Send"];
         let token;      // first, while the click still counts for the one-off "send mail as you" approval window
         try { token = (await bcMsalInstance.acquireTokenSilent({ scopes, account: acc })).accessToken; } catch (e) { token = (await bcMsalInstance.acquireTokenPopup({ scopes, account: acc })).accessToken; }
         const M = S.model;
         const msg = { message: { subject: "Trade A/C " + CUST + ": what to do, " + fmtDate(M.today) + " (balance " + fmtMoneyFull(M.balance) + ")",
             body: { contentType: "HTML", content: emailDoc(summaryHtml(M, AI.out, AI.chk, AI.at, pageColours())) },
-            toRecipients: [{ emailAddress: { address: me } }],      // the person who pressed the button, nobody else
+            toRecipients: [me].concat(also.ok).map(a => ({ emailAddress: { address: a } })),      // the person who pressed the button, plus only the addresses they typed in the box
             attachments: [{ "@odata.type": "#microsoft.graph.fileAttachment", name: xlsxName(M), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", contentBytes: XLSX.write(workbookOf(M), { type: "base64", bookType: "xlsx" }) }] }, saveToSentItems: true };
         const r = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
         if (!r.ok) { let t = ""; try { t = ((await r.json()).error || {}).message || ""; } catch (e) { } throw new Error("Outlook refused the email (" + r.status + "). " + t); }
-        return me;
+        return [me].concat(also.ok);
     }
 
     async function aiClick(what) {
@@ -763,7 +773,7 @@
             AI.keyEdit = false; AI.err = ""; AI.note = "Key saved in this browser only.";
         }
         else if (what === "write") return run("write", async () => { const M = S.model; const out = await askAi(M); AI.out = out; AI.chk = checkOf(M, out); AI.at = S.at; });
-        else if (what === "send") return run("send", async () => { const to = await emailSummary(); AI.note = "Sent to " + to + " with " + xlsxName(S.model) + " attached."; });
+        else if (what === "send") return run("send", async () => { const to = await emailSummary(); AI.note = "Sent to " + to.join(", ") + " with " + xlsxName(S.model) + " attached."; });
         else if (what === "xlsx") { try { XLSX.writeFile(workbookOf(S.model), xlsxName(S.model)); } catch (e) { AI.err = "The Excel file could not be made: " + String(e.message || e); } }
         renderAi();
     }
@@ -779,6 +789,7 @@
         } else {
             ctl = '<button type="button" class="more-btn' + (AI.out ? "" : " go") + '" data-ta-ai="write"' + (M && !AI.busy ? "" : " disabled") + ' title="Have the AI write a to-do list for accounts from the figures on this page">' + (AI.busy === "write" ? "Writing… (up to a minute)" : AI.out ? "Write it again" : "Write the summary") + "</button>"
                 + (AI.out ? '<button type="button" class="more-btn go" data-ta-ai="send"' + dis + ' title="Sends the summary below from your own Outlook to ' + escapeAttr(me || "your own address") + ', with the Excel list attached">' + (AI.busy === "send" ? "Sending…" : "Email it to me") + "</button>"
+                    + '<input type="text" id="taAiTo" class="mini-select" value="' + escapeAttr(AI.to) + '" placeholder="and also to: name@vicair.com.au, …" autocomplete="off" spellcheck="false" title="Optional. Other people who should get the same email; separate addresses with a comma. Leave empty to send only to yourself."' + dis + ">"
                     + '<button type="button" class="more-btn" data-ta-ai="xlsx"' + dis + ">Download the Excel list</button>" : "")
                 + '<button type="button" class="more-btn" data-ta-ai="change"' + dis + ' title="Key ending …' + escapeAttr(key.slice(-4)) + ', kept only in this browser">Change key</button><button type="button" class="more-btn" data-ta-ai="remove"' + dis + ">Remove key</button>";
         }
