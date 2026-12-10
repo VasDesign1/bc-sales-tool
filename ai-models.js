@@ -199,6 +199,9 @@
                     // the accounts robot's first records (10 Dec 2026) were written under the tab's key name: show them on the robot's row
                     dir(USAGE_DIR, (r, n) => ({ ts: r.ts, key: r.by === "morning robot" && ROBOT_KEYS[r.key] ? ROBOT_KEYS[r.key].id : r.key, model: r.model || DEFAULT, usd: +r.usd || 0, who: r.by || n, what: r.what || "", test: !!r.test })),
                 ]);
+                // One record needs a correction: the first real 40-day overdue email (10 Dec 2026, 3:31 pm Melbourne) was
+                // started by hand and stored as a test before the robot told a real send from a test. It was not a test.
+                rows.forEach(x => { if (x.key === "overdueAcRobot" && x.test && String(x.ts) >= "2026-12-10T04:28" && String(x.ts) < "2026-12-10T04:36") { x.test = false; x.what = x.what.replace("(run by hand)", "(sent by hand)"); } });
                 UI.hist = rows.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
             } catch (e) { UI.histErr = String((e && e.message) || e); }
             UI.histBusy = false; draw();
