@@ -38,6 +38,7 @@ const ISSUER = "https://login.microsoftonline.com/" + TENANT_ID + "/v2.0";
 // US$ per million tokens [input, output]. The answer says which model really ran
 // (the API can fall back to another one), so the cost follows the answer.
 const PRICES = {
+    "claude-fable-5-2": [8, 40, 0.025],      // third figure: what cached input costs to read back, as a share of fresh input (a twentieth unless given)
     "claude-opus-5-5": [4, 20], "claude-opus-5": [5, 25], "claude-opus-4-8": [5, 25], "claude-opus-4-7": [5, 25],
     "claude-sonnet-5-5": [2, 10], "claude-sonnet-5": [2, 10], "claude-haiku-5-5": [0.1, 0.5],
 };
@@ -118,7 +119,7 @@ async function record(env, email, usd) {
 // Input read back from the cache costs a twentieth of fresh input; input written to the cache a quarter more.
 function costOf(msg) {
     const u = msg.usage || {}, p = PRICES[msg.model] || PRICE_UNKNOWN;
-    const tin = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) * 0.05 + (u.cache_creation_input_tokens || 0) * 1.25;
+    const tin = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) * (p[2] || 0.05) + (u.cache_creation_input_tokens || 0) * 1.25;
     return tin * p[0] / 1e6 + (u.output_tokens || 0) * p[1] / 1e6;
 }
 

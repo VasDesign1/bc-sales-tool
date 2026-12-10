@@ -88,6 +88,7 @@
         includeRentalsToggle: B('Rentals', 'Rental income (G/L line 7005, for example the monthly Hunter Leisure rental) is left out of every figure by default. Switch it on to include it, which is what Wiise and Power BI totals do.'),
         includeRentalsKnob: B('Rentals', 'Rental income (G/L line 7005) is left out of every figure by default. Switch it on to include it, which is what Wiise and Power BI totals do.'),
         includeRentalsState: B('Rentals', 'Off: rental income excluded. On: included.'),
+        aiModelBtn: B('AI model', 'Owner only. Opens a window listing each Claude API key by name, the part of the tool that uses it and where the key lives. Pick Opus 5.5 or Fable 5.2 for each part (used from the next AI call), see what each key has cost with its History, and run a side-by-side Test of the Daily Snapshot dot points or the Trade A/C summary. A test sends no email and does not change the live model.'),
         filterChips: B('Active filters', 'The filters currently applied, as chips. Click the × on a chip to clear that filter.'),
         // Daily Snapshot tab
         dsPeriodMode: B('Month / Financial year / Calendar year', 'Changes the whole tab from this month to the financial year (1 July to 30 June) or the calendar year (1 January to 31 December): sales, gross profit, selling days, targets and run rates. Targets are the monthly targets added up. If the targets file does not cover every month of the year, only the covered months are counted and a note says so. The tab always opens on Month.'),

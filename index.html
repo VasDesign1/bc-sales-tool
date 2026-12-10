@@ -2117,6 +2117,13 @@
                         <span id="includeRentalsState" style="font-size:11px; opacity:0.65;">off</span>
                     </div>
                 </div>
+                <!-- AI model window (ai-models.js), Faik 2026-12-10: owner only (restrictedNav is shown by updateRestrictedNav for the owner alone) -->
+                <div class="field restrictedNav" style="display:none;" title="Which Claude model each AI part of the tool uses, what each key has cost, and side-by-side tests. Only you see this button.">
+                    <label for="aiModelBtn">AI</label>
+                    <div style="display:flex; align-items:center; padding:3px 0;">
+                        <button type="button" id="aiModelBtn" class="mini-select" style="cursor:pointer; white-space:nowrap;">AI model</button>
+                    </div>
+                </div>
             </div>
 
             <div class="filter-chips" id="filterChips"></div>
@@ -19613,6 +19620,8 @@ else showThemePicker(false);
 <script src="activity-engine.js"></script>
 <script src="staff-activity.js"></script>
 <script src="item-changes.js"></script>
+<script src="email-commentary.js"></script>
+<script src="ai-models.js"></script>
 <script src="trade-account.js"></script>
 <script src="order-inbox.js"></script>
 <script src="ai-bot.js"></script>

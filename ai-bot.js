@@ -476,7 +476,7 @@
         st = st || S;
         if (!st.cust || !st.log.some(e => e.t === "me")) return;
         histPut({ id: st.id, at: st.at, end: new Date().toISOString(), by: me(), custNo: st.cust.no, custName: st.cust.name, cash: !!st.cust.cash,
-            quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, key: st.testKey ? "test" : "relay", calls: st.calls, said: st.log.filter(e => e.t === "me").length,
+            quote: st.quote ? st.quote.number : "", order: st.order ? st.order.number : "", total: st.quote ? r2(st.quote.inc) : 0, usd: Math.round(st.usd * 10000) / 10000, key: st.testKey ? "test" : "relay", model: st.model || "", calls: st.calls, said: st.log.filter(e => e.t === "me").length,
             log: st.log.map(slim), staff: st.staff, details: Object.assign({}, st.details), assignedTo: st.assignTo || "" });
     }
 
@@ -822,10 +822,11 @@
         if (onTest) S.testKey = true;
         // Written once per chat and sent unchanged on every call: a changed instruction makes the AI service reject the chat.
         if (!S.sys) { try { await locNames(); } catch (e) { } S.sys = systemPrompt(); S.told = detailsLine(); }
+        const model = k.modelFor ? await k.modelFor("aiBot") : k.MODEL;      // the owner's choice in the AI model window, read fresh for every call
         let res;
         try {
             res = await client.beta.messages.create({
-                model: k.MODEL,
+                model: model,
                 max_tokens: MAX_TOKENS,
                 // If a safety classifier declines, the API re-runs the request on its default fallback model.
                 betas: ["server-side-fallback-2026-07-01"],
@@ -848,7 +849,8 @@
             throw new Error("The AI did not answer: " + String((e && e.message) || e).slice(0, 220));
         }
         const u = res.usage || {};
-        S.usd += ((u.input_tokens || 0) * PRICE.input + (u.cache_read_input_tokens || 0) * PRICE.cacheRead + (u.cache_creation_input_tokens || 0) * PRICE.cacheWrite + (u.output_tokens || 0) * PRICE.output) / 1e6;
+        S.usd += k.usdFor ? k.usdFor(res) : ((u.input_tokens || 0) * PRICE.input + (u.cache_read_input_tokens || 0) * PRICE.cacheRead + (u.cache_creation_input_tokens || 0) * PRICE.cacheWrite + (u.output_tokens || 0) * PRICE.output) / 1e6;
+        S.model = res.model || model;      // kept with the chat in History
         S.calls++;
         return res;
     }

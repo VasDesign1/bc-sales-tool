@@ -59,6 +59,11 @@
     const MODEL = "claude-opus-5-5";
     const SDK_URL = "https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@0.136.0/+esm";
     const PRICE_IN = 4, PRICE_OUT = 20;     // US$ per million tokens (Claude Opus 5.5), for the cost note only
+    // Which model (Faik, 2026-12-10): the owner picks it per part of the tool in the AI model window (ai-models.js), kept in one
+    // small SharePoint file that is read again just before every AI call. MODEL above is only the fallback when that file is not
+    // on the page. The cost follows the model that really answered. Shared with the AI Bot through the kit.
+    const modelFor = async tool => (window.aiModels ? await window.aiModels.modelFor(tool) : MODEL);
+    const usdFor = res => { const u = (res && res.usage) || {}; return window.aiModels ? window.aiModels.usd(res.model, u) : ((u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)) * PRICE_IN / 1e6 + (u.output_tokens || 0) * PRICE_OUT / 1e6; };
     const KEY_STORE = "bcstOrderInboxAiKey", NO_STORE = "bcstOrderInboxTestNo", HIST_STORE = "bcstOrderInboxHistory", CLEAR_STORE = "bcstOrderInboxHistoryCleared";
     const MAX_PIC_BYTES = 3.5 * 1024 * 1024;  // one picture inside a Word document (API limit is 5 MB once encoded)
     const MAX_DOC_PICS = 10;                  // pictures taken from one Word document
@@ -884,10 +889,11 @@
     async function callAi(system, content, schema, maxTokens) {
         const Anthropic = await sdk();
         const client = await aiClient(Anthropic, "inbox", RELAY_URL), onTest = aiMode("inbox") === "test";
+        const model = await modelFor("orderInbox");
         let res;
         try {
             res = await client.beta.messages.create({
-                model: MODEL,
+                model: model,
                 max_tokens: maxTokens,
                 // If a safety classifier declines, the API re-runs the request on its default fallback model.
                 betas: ["server-side-fallback-2026-07-01"],
@@ -910,9 +916,7 @@
         const text = res.content.filter(b => b.type === "text").map(b => b.text).join("");
         let out;
         try { out = JSON.parse(text); } catch (e) { throw new Error("The AI answer could not be understood. Press Read again."); }
-        const u = res.usage || {};
-        const tin = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), tout = u.output_tokens || 0;
-        return { out: out, usd: tin * PRICE_IN / 1e6 + tout * PRICE_OUT / 1e6 };
+        return { out: out, usd: usdFor(res), model: res.model || model };
     }
     const b64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 8190) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8190)); return btoa(s); };
 
@@ -989,7 +993,7 @@
             step(d, "The AI is reading the email" + (d.mail.atts.some(a => !a.skip && !a.unread) ? " and attachments" : "") + "…");
             let usd = 0;
             const read = demo() ? { out: DEMO.read(d), usd: 0 } : await callAi(READ_SYSTEM, pack.content, READ_SCHEMA, 16000);
-            usd += read.usd; d.usdRun = usd; setTimeout(relayUsage, 4000);
+            usd += read.usd; d.usdRun = usd; d.model = read.model || d.model; setTimeout(relayUsage, 4000);
             const ai = d.ai = read.out;
             ai.lines = (ai.lines || []).filter(l => (l.code || l.description));
 
@@ -1014,7 +1018,7 @@
                         shortlist: o.list.map(it => ({ number: it.no, description: it.name, base_unit: it.unit })) })),
                 };
                 const m = demo() ? { out: DEMO.match(ask), usd: 0 } : await callAi(MATCH_SYSTEM, [{ type: "text", text: JSON.stringify(ask, null, 1) }], MATCH_SCHEMA, 16000);
-                usd += m.usd; d.usdRun = usd;
+                usd += m.usd; d.usdRun = usd; d.model = m.model || d.model;
                 const mo = m.out;
                 if (mo.customer_number && cc.some(x => x.c.no === mo.customer_number)) cust = { no: mo.customer_number, conf: String(mo.customer_confidence || "low").toLowerCase(), why: mo.customer_reason || "" };
                 (mo.lines || []).forEach(r => {
@@ -1801,6 +1805,7 @@
         if (!rec) { d.hid = Date.now() + "-" + d.id; rec = { hid: d.hid, ts: new Date().toISOString(), usd: 0, reads: 0, so: "", lines: [], failed: [], files: [], by: histWho(), demo: demo() }; all.unshift(rec); }
         if (rec.state === "created") return;
         rec.reads = (rec.reads || 0) + 1; rec.usd = (rec.usd || 0) + (d.usdRun || 0); if (aiMode("inbox") === "test") rec.testKey = true;
+        if (d.model) rec.model = d.model;      // the model that read it (the latest read wins)
         rec.state = failed ? "failed" : "read"; rec.error = failed ? String(d.error || "").slice(0, 300) : "";
         rec.subject = (d.mail && d.mail.subject) || d.file.name; rec.from = (d.mail && (d.mail.fromName || d.mail.from)) || "";
         if (f) {
@@ -2508,5 +2513,5 @@
     };
     window.orderInbox = { ruleShortlist: ruleShortlist, inchMm: inchMm, memLoad: memLoad, memMerge: memMerge, applyMemory: applyMemory, earlierLike: earlierLike, loadBought: loadBought, kinds: KINDS, setKind: setKind, fitDesc: fitDesc, combineLines: combineLines, problems: problems, cautions: cautions, melbMidnight: melbMidnight, histMerge: histMerge, state: S, parseMsg: parseMsg, parseEml: parseEml, addFiles: addFiles, sameAddress: sameAddress, itemCandidates: itemCandidates, customerCandidates: customerCandidates, ensureRef: ensureRef, aiContent: aiContent, callAi: callAi,
         // Shared with the AI Bot tab (ai-bot.js), so both tabs talk to Wiise and the AI relay the same way.
-        kit: { hdr: hdr, apiBase: apiBase, odBase: odBase, q: q, getAll: getAll, errText: errText, wiiseNewItem: wiiseNewItem, wiiseUser: wiiseUser, relayToken: relayToken, aiClient: aiClient, aiMode: aiMode, aiSwitchFill: aiSwitchFill, sdk: sdk, apiMsg: apiMsg, demo: demo, allowed: allowed, today: today, aud: aud, nz: nz, RELAY_URL: RELAY_URL, MODEL: MODEL, PRICE_IN: PRICE_IN, PRICE_OUT: PRICE_OUT, ROBOT_URL: ROBOT_URL, NO_ACCOUNT_CUSTOMER: NO_ACCOUNT_CUSTOMER, ONE_OFF: ONE_OFF, DESC_MAX: DESC_MAX, DESC2_MAX: DESC2_MAX } };
+        kit: { hdr: hdr, apiBase: apiBase, odBase: odBase, q: q, getAll: getAll, errText: errText, wiiseNewItem: wiiseNewItem, wiiseUser: wiiseUser, relayToken: relayToken, aiClient: aiClient, aiMode: aiMode, aiSwitchFill: aiSwitchFill, sdk: sdk, apiMsg: apiMsg, demo: demo, allowed: allowed, today: today, aud: aud, nz: nz, RELAY_URL: RELAY_URL, MODEL: MODEL, modelFor: modelFor, usdFor: usdFor, PRICE_IN: PRICE_IN, PRICE_OUT: PRICE_OUT, ROBOT_URL: ROBOT_URL, NO_ACCOUNT_CUSTOMER: NO_ACCOUNT_CUSTOMER, ONE_OFF: ONE_OFF, DESC_MAX: DESC_MAX, DESC2_MAX: DESC2_MAX } };
 })();

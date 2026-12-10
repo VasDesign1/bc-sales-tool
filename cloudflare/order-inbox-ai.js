@@ -33,6 +33,7 @@ const ISSUER = "https://login.microsoftonline.com/" + TENANT_ID + "/v2.0";
 // US$ per million tokens [input, output]. The answer says which model really ran
 // (the API can fall back to another one), so the cost follows the answer.
 const PRICES = {
+    "claude-fable-5-2": [8, 40],
     "claude-opus-5-5": [4, 20], "claude-opus-5": [5, 25], "claude-opus-4-8": [5, 25], "claude-opus-4-7": [5, 25],
     "claude-sonnet-5-5": [2, 10], "claude-sonnet-5": [2, 10], "claude-haiku-5-5": [0.1, 0.5],
 };

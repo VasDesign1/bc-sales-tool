@@ -642,13 +642,16 @@
 
     let _sdk = null;
     const sdk = () => _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
-    async function askAi(M) {
+    // Returns { out, model, usd }. The model is the owner's choice in the AI model window (ai-models.js), read fresh for
+    // every call; forceModel is that window's Test asking for one model in particular (the live choice is left alone).
+    async function askAi(M, forceModel) {
         const Anthropic = await sdk();
         const client = new Anthropic({ apiKey: aiKey(), dangerouslyAllowBrowser: true });      // the owner's own key, straight to Claude
+        const model = forceModel || (window.aiModels ? await window.aiModels.modelFor("tradeAc") : AI_MODEL);
         let res;
         try {
             res = await client.beta.messages.create({
-                model: AI_MODEL,
+                model: model,
                 max_tokens: 16000,
                 // If a safety classifier declines, the API re-runs the request on its default fallback model.
                 betas: ["server-side-fallback-2026-07-01"],
@@ -670,7 +673,20 @@
         let out;
         try { out = JSON.parse(res.content.filter(b => b.type === "text").map(b => b.text).join("")); } catch (e) { throw new Error("The AI answer could not be understood. Try again."); }
         if (!out || !Array.isArray(out.sections)) throw new Error("The AI answer could not be understood. Try again.");
-        return out;
+        const ran = res.model || model, usd = window.aiModels ? window.aiModels.usd(ran, res.usage) : 0;
+        if (window.aiModels) window.aiModels.log({ tool: "tradeAc", key: "tradeAc", model: ran, usage: res.usage, usd: usd, what: forceModel ? "Test in the AI model window: Trade A/C action summary" : "Trade A/C action summary written", test: !!forceModel });
+        return { out: out, model: ran, usd: usd };
+    }
+    // The AI model window's Test: the summary written by one given model from the account as it is now. Nothing on the
+    // tab's own panel changes and nothing is emailed. Reads the account first when the tab has not loaded it yet.
+    async function aiTest(modelId) {
+        if (!aiKey()) throw new Error("No Trade A/C key is saved in this browser. Open the Trade A/C 2420 tab and save the key there first.");
+        if (!S.model && S.status !== "loading") await load();
+        for (let i = 0; i < 400 && S.status === "loading"; i++) await new Promise(r => setTimeout(r, 300));
+        const M = S.model;
+        if (!M) throw new Error(S.err || "The account could not be read from Wiise. Open the Trade A/C 2420 tab, press Reload, then run the test again.");
+        const a = await askAi(M, modelId);
+        return { model: a.model, usd: a.usd, html: summaryHtml(M, a.out, checkOf(M, a.out), S.at, pageColours()) };
     }
 
     // Did the AI stick to the account? unknown = numbers it mentioned that are nowhere on the account; missing = open entries it left out.
@@ -781,7 +797,7 @@
             try { localStorage.setItem(AI_KEY, v); } catch (e) { AI.err = "This browser would not keep the key (private window?)."; renderAi(); return; }
             AI.keyEdit = false; AI.err = ""; AI.note = "Key saved in this browser only.";
         }
-        else if (what === "write") return run("write", async () => { const M = S.model; const out = await askAi(M); AI.out = out; AI.chk = checkOf(M, out); AI.at = S.at; });
+        else if (what === "write") return run("write", async () => { const M = S.model; const out = (await askAi(M)).out; AI.out = out; AI.chk = checkOf(M, out); AI.at = S.at; });
         else if (what === "send") return run("send", async () => { const to = await emailSummary(); AI.note = "Sent to " + to.join(", ") + " with " + xlsxName(S.model) + " attached."; });
         else if (what === "xlsx") { try { XLSX.writeFile(workbookOf(S.model), xlsxName(S.model)); } catch (e) { AI.err = "The Excel file could not be made: " + String(e.message || e); } }
         renderAi();
@@ -907,5 +923,5 @@
     }
 
     window.renderTradeAc = render;
-    window.tradeAc = { state: S, build, reload: load, ai: { state: AI, factsOf, pairsOf, checkOf, summaryHtml, workbookOf }, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
+    window.tradeAc = { state: S, build, reload: load, ai: { state: AI, factsOf, pairsOf, checkOf, summaryHtml, workbookOf, test: aiTest }, inject(raw, today) { S.model = build(raw, today || melToday()); S.model.hasDetailed = !!raw.dtl; S.status = "ready"; S.at = "test"; render(); } };
 })();
