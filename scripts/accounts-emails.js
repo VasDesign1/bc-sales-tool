@@ -184,7 +184,11 @@ async function tradeEmail() {
 
 // ---------- 2. Overdue Accounts ----------
 const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const dayOff = iso => { const w = new Date(iso + "T12:00:00Z").getUTCDay(); return w === 0 || w === 6 || HOLIDAYS.has(iso); };
+// Christmas shutdown (Faik, 2026-12-10): the business closes at noon on Wed 23 Dec 2026 and reopens Mon 4 Jan 2027.
+// No accounts email goes on a shutdown day, and a hold date that would land in it moves to the reopening day.
+// Add each year's shutdown here as [first closed day, last closed day].
+const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
+const dayOff = iso => { const w = new Date(iso + "T12:00:00Z").getUTCDay(); return w === 0 || w === 6 || HOLIDAYS.has(iso) || SHUTDOWNS.some(r => iso >= r[0] && iso <= r[1]); };
 const roll = iso => { while (dayOff(iso)) iso = addDays(iso, 1); return iso; };
 // Pure: what today's emails cover, and what the log looks like once they have gone. Nothing is read or sent here.
 function overduePlan(M, logIn) {
