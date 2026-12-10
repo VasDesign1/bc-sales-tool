@@ -76,10 +76,13 @@
             const code = String(p.code || "").trim().toUpperCase(); if (!code) continue;
             const name = String(p.name || "").trim(), parts = name.toLowerCase().replace(/[^a-z\s'-]/g, "").split(/\s+/).filter(Boolean);
             let email = String(p.email || "").trim().toLowerCase(), guessed = false;
-            if (!email && parts.length >= 2) { email = parts[0].replace(/[^a-z]/g, "") + parts[parts.length - 1][0] + "@" + MAIL_DOMAIN; guessed = true; }
-            people.set(code, { code, name, email, guessed });
+            // A code is a person when it is the initials of the name (DW = Daniel Wood). Wiise also has codes that are not
+            // people (CLOSED, INACTIVE, NO AM = "No Account Manager Required"): nobody is emailed for those.
+            const person = parts.length >= 2 && (parts[0][0] + parts[parts.length - 1][0]).toUpperCase() === code;
+            if (!email && person) { email = parts[0].replace(/[^a-z]/g, "") + parts[parts.length - 1][0] + "@" + MAIL_DOMAIN; guessed = true; }
+            people.set(code, { code, name, email, guessed, person: person || !!email });
         }
-        const sp = code => { const k = String(code || "").trim().toUpperCase(); return k ? people.get(k) || { code: k, name: "", email: "", guessed: false } : null; };
+        const sp = code => { const k = String(code || "").trim().toUpperCase(); return k ? people.get(k) || { code: k, name: "", email: "", guessed: false, person: false } : null; };
 
         const by = new Map();
         for (const r of raw.cle || []) {
@@ -99,7 +102,7 @@
             const c = cust.get(no) || {}, owed = od.filter(e => e.rem > 0).sort((a, b) => a.due.localeCompare(b.due) || a.id - b.id), oldest = owed[0] || null;
             const a = {
                 no, name: String(c.displayName || (list.find(e => e.name) || {}).name || "").trim(), code: String(c.salespersonCode || "").trim().toUpperCase(),
-                blocked: String(c.blocked || "").trim(), balance: list.reduce((t, e) => t + cents(e.rem), 0) / 100, overdueBal, entries: od.sort((x, y) => x.due.localeCompare(y.due) || x.id - y.id),
+                blocked: String(c.blocked || "").replace(/_x0020_/g, " ").trim(), balance: list.reduce((t, e) => t + cents(e.rem), 0) / 100, overdueBal, entries: od.sort((x, y) => x.due.localeCompare(y.due) || x.id - y.id),
                 notDue: list.filter(e => !e.overdue), oldest, days: oldest ? oldest.days : null, warnDay: "", holdDay: "", stage: "credit",
             };
             a.sp = sp(a.code);
@@ -225,7 +228,7 @@
         for (const g of mm.groups) {
             const none = !g.code, noMail = !none && (!g.sp || !g.sp.email);
             const head = title(esc(mgrName(g))) + small(plural(g.accounts.length, "account") + " &nbsp;·&nbsp; " + esc(fmtMoneyFull(g.total)) + " overdue"
-                + (none ? " &nbsp;·&nbsp; <strong>no Salesperson Code on the customer card: please assign an account manager</strong>" : noMail ? " &nbsp;·&nbsp; <strong>no email address known for this code</strong>" : ""));
+                + (none ? " &nbsp;·&nbsp; <strong>no Salesperson Code on the customer card: please assign an account manager</strong>" : noMail ? " &nbsp;·&nbsp; <strong>" + (g.sp && g.sp.name ? "this code is not a person, so these accounts have no account manager" : "no email address known for this code") + "</strong>" : ""));
             const body = g.accounts.map((a, j) => { const last = false; return "<tr>" + td(esc(a.no)) + td(esc(a.name), false, true) + td(a.oldest ? esc(a.oldest.no) : "") + td(a.oldest ? esc(fmtDate(a.oldest.due)) : "")
                 + td(a.days == null ? "" : fmtInt(a.days), true) + td(esc(fmtDate(is40 ? a.holdDay : a.holdDay)), false) + td(esc(fmtMoneyFull(a.overdueBal)), true, true) + "</tr>"; }).join("")
                 + "<tr>" + td("Total", false, true, true) + td("", false, false, true) + td("", false, false, true) + td("", false, false, true) + td("", true, false, true) + td("", false, false, true) + td(esc(fmtMoneyFull(g.total)), true, true, true) + "</tr>";
