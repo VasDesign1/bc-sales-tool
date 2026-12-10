@@ -214,7 +214,8 @@ async function overdueMails(M, plan) {
         if (process.env.OVERDUE_API_KEY && global.window.__anthropicSdk) try { notes = (await O.ai.ask(M, mm)).notes; } catch (e) { console.warn("  AI notes not written (" + e.message + "): the email goes without them."); }
         const subject = isInfo ? O.subjectOf(M, mm).replace(/45 Days · Now On Hold/i, "Past 45 Days") : O.subjectOf(M, mm);
         mails.push({ kind: kind + (isInfo ? " info" : ""), n: mm.n, total: mm.total, subject, html: O.emailDoc(O.mailHtml(M, mm, notes, COL)),
-            to: mm.to.length ? mm.to : [O.AR_MAIL], cc: [OWNER, O.AR_MAIL], replyTo: O.AR_MAIL, noMail: mm.noMail.map(g => g.code || "(no code)"),
+            // Daniel Wood (DW) is always on the To line, whether or not he has an account in the email (Faik, 2026-12-10).
+            to: [...new Set(mm.to.concat((M.sp("DW") || {}).email || []))], cc: [OWNER, O.AR_MAIL], replyTo: O.AR_MAIL, noMail: mm.noMail.map(g => g.code || "(no code)"),
             files: O.workbooksOf(M, mm).map(w => ({ name: isInfo ? w.name.replace("45 days", "past 45 days") : w.name, b64: b64(w.wb) })) });
     };
     await one("40", plan.warn, false);
