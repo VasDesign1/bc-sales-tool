@@ -6,7 +6,7 @@
 //      Snapshot email (this workflow starts when that one finishes).
 //   2. Overdue Accounts: the 40-day warning and the 45-day on-hold email,
 //      To the account managers, CC the owner and accounts receivable, with
-//      one Excel file per account manager. At 1:00 PM Melbourne, only on
+//      one Excel file per account manager. At 1:30 PM Melbourne, only on
 //      days there is something to send (about the 10th and 15th of a month).
 //      The 45-day run also sets Blocked = All on those customer cards.
 //
@@ -52,7 +52,7 @@ const BY_HAND = EVENT === "workflow_dispatch" && !TIMER;
 const flag = v => v === "true" || v === "1";
 const OWNER_ONLY = BY_HAND && flag(process.env.OWNER_ONLY), DRY = flag(process.env.DRY_RUN);
 const WHICH = BY_HAND ? ((process.env.WHICH || "both").trim().toLowerCase()) : "both";
-const OVERDUE_FROM = 13 * 60, OVERDUE_TO = 18 * 60;    // the overdue emails go at 1:00 PM Melbourne; a late start still sends until 6 PM
+const OVERDUE_FROM = 13 * 60 + 30, OVERDUE_TO = 18 * 60;    // the overdue emails go at 1:30 PM Melbourne (Faik, 2026-12-10); a late start still sends until 6 PM
 const WAIT_AFTER_DAILY_MS = 5 * 60 * 1000;            // "about 5 minutes after the Daily Snapshot"
 const HOLD_DAYS = 5;                                  // keep in step with overdue-accounts.js
 const COL = { page: "#f4f1eb", ink: "#2d2a24" };      // the linen theme, as the Daily Snapshot email
@@ -300,7 +300,7 @@ async function main() {
         doTrade = morning && flag(process.env.TRADE_AC_EMAIL_LIVE); doOverdue = !morning && flag(process.env.OVERDUE_EMAILS_LIVE);
         if (!doTrade && !doOverdue) { console.log("Not switched on (repository variable " + (morning ? "TRADE_AC_EMAIL_LIVE" : "OVERDUE_EMAILS_LIVE") + " is not \"true\"): nothing to do."); return; }
         if (dayOff(mel.date)) { console.log("Not a working day in Melbourne: no emails."); return; }
-        if (doOverdue && (mel.minutes < OVERDUE_FROM || mel.minutes >= OVERDUE_TO)) { console.log("Not 1 PM in Melbourne yet (or past 6 PM): nothing to do."); return; }
+        if (doOverdue && (mel.minutes < OVERDUE_FROM || mel.minutes >= OVERDUE_TO)) { console.log("Not 1:30 PM in Melbourne yet (or past 6 PM): nothing to do."); return; }
         const daily = doTrade ? await spReadJson(DAILY_NOTE) : null;
         if (doTrade && (!daily || daily.date !== mel.date)) { console.log("Today's Daily Snapshot email has not gone out yet: waiting for a later run."); return; }
         note = await spReadJson(SENT_NOTE); if (!note || note.date !== mel.date) note = { date: mel.date };
