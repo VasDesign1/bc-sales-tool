@@ -55,7 +55,7 @@
         { id: "orderInbox", name: "Order Inbox", key: "order-inbox-relay", where: "Cloudflare worker order-inbox-ai", relay: "https://order-inbox-ai.gym-tracker-ai.workers.dev" },
         { id: "aiBot", name: "AI Bot", key: "ai-bot-relay", where: "Cloudflare worker ai-bot-relay", relay: "https://ai-bot-relay.gym-tracker-ai.workers.dev" },
         { id: "tradeAc", name: "Trade A/C 2420 summary", key: "trade-ac-2420", where: "Your browser (pasted in the Trade A/C tab)", test: true },
-        { id: "overdueAc", name: "Overdue Accounts email notes", key: "overdue-accounts", where: "Your browser (pasted in the Overdue Accounts tab)" },
+        { id: "overdueAc", name: "Overdue Accounts email notes", key: "overdue-accounts", where: "Your browser (pasted in the Overdue Accounts tab)", test: true },
         { id: "dailyEmail", name: "Daily Snapshot email", key: "sales-daily-email", where: "GitHub secret (morning robot)", test: true },
     ];
     const modelOf = id => MODELS.find(m => m.id === id) || null;
@@ -241,11 +241,16 @@
             if (!T || !T.test) throw new Error("The Trade A/C tab is not on this page.");
             return T.test(id);       // { model, usd, html }; it records its own cost
         }
+        async function testOverdue(id) {
+            const T = win.overdueAc && win.overdueAc.ai;
+            if (!T || !T.test) throw new Error("The Overdue Accounts tab is not on this page.");
+            return T.test(id);       // { model, usd, html }; it records its own cost
+        }
         function runTest() {
             const p = UI.pane; if (!p || p.kind !== "test" || p.running) return;
             const ids = p.choice === "both" ? MODELS.map(m => m.id) : [p.choice];
             p.results = ids.map(id => ({ id: id, busy: true, t0: Date.now() })); p.running = true; draw();
-            Promise.all(p.results.map(r => (p.tool === "dailyEmail" ? testDaily(r.id) : testTrade(r.id))
+            Promise.all(p.results.map(r => (p.tool === "dailyEmail" ? testDaily(r.id) : p.tool === "overdueAc" ? testOverdue(r.id) : testTrade(r.id))
                 .then(x => Object.assign(r, x, { busy: false, secs: Math.round((Date.now() - r.t0) / 1000) }), e => Object.assign(r, { busy: false, err: String((e && e.message) || e) }))
                 .then(() => { if (UI.pane === p) draw(); })))
                 .then(() => { p.running = false; if (UI.pane === p) draw(); UI.hist = null; loadHistory(); });
@@ -342,10 +347,11 @@
                     + (rows.length ? '<div class="aim-hist"><table class="aim-t"><thead><tr>' + th("hist", "ts", "When") + th("hist", "who", "By") + th("hist", "what", "What") + th("hist", "model", "Model") + th("hist", "usd", "Cost", true) + "</tr></thead><tbody>"
                         + rows.slice(0, 500).map(r => "<tr><td style=\"white-space:nowrap;\">" + esc(when(r.ts)) + "</td><td>" + esc(who(r.who)) + "</td><td>" + esc(r.what) + (r.key === "old" ? ' <span class="aim-dim">(old browser key "order-inbox")</span>' : "") + (r.test && p.key !== "test" ? ' <span class="aim-dim">(test)</span>' : "") + "</td><td>" + esc(nameOf(r.model)) + '</td><td class="num">' + money(r.usd) + "</td></tr>").join("")
                         + "</tbody></table></div>" + (rows.length > 500 ? '<div class="aim-dim">The first 500 in this order are shown.</div>' : "")
-                        : '<div class="aim-dim">Nothing recorded yet.' + (p.key === "tradeAc" || p.key === "dailyEmail" ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
+                        : '<div class="aim-dim">Nothing recorded yet.' + (p.key === "tradeAc" || p.key === "dailyEmail" || p.key === "overdueAc" ? " Records for this key start from 10 Dec 2026, when this window was added." : "") + "</div>");
             }
-            const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
-            const what = p.tool === "dailyEmail" ? "The dot points the morning email would carry, written from the figures the Daily Snapshot tab holds right now. No email is sent." : "The action summary, written from the account as Wiise has it now (it is read first if the tab has not loaded it). No email is sent.";
+            const pays = p.tool === "dailyEmail" ? "Paid by your test key (sales-tool-test-browser): the page cannot reach the email's own key in GitHub." : p.tool === "overdueAc" ? "Paid by the Overdue Accounts key saved in this browser (overdue-accounts)." : "Paid by the Trade A/C key saved in this browser (trade-ac-2420).";
+            const what = p.tool === "dailyEmail" ? "The dot points the morning email would carry, written from the figures the Daily Snapshot tab holds right now. No email is sent." : p.tool === "overdueAc" ? "The short notes for the top of the overdue email picked on the Overdue Accounts tab (40 or 45 days), written from the accounts as Wiise has them now (they are read first if the tab has not loaded them). No email is sent."
+                : "The action summary, written from the account as Wiise has it now (it is read first if the tab has not loaded it). No email is sent.";
             let h = shut + "<h4>Test: " + esc(label) + '</h4><div class="aim-dim">' + what + " " + pays + " The live model is not changed.</div>"
                 + '<div class="aim-pick">' + MODELS.map(m => '<label><input type="radio" name="aimChoice" value="' + m.id + '"' + (p.choice === m.id ? " checked" : "") + (p.running ? " disabled" : "") + "> " + m.name + "</label>").join("")
                 + '<label><input type="radio" name="aimChoice" value="both"' + (p.choice === "both" ? " checked" : "") + (p.running ? " disabled" : "") + "> Both, side by side</label>"

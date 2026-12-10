@@ -283,10 +283,11 @@
             list: g.accounts.map(a => ({ account: a.no, customer: a.name, overdue_amount: r2(a.overdueBal), oldest_overdue_invoice: a.oldest ? a.oldest.no : "", due_date: a.oldest ? a.oldest.due : "", days_past_due: a.days, on_hold_date: a.holdDay, blocked_in_wiise_now: a.blocked || "no" })) })) });
     let _sdk = null;
     const sdk = () => _sdk || (_sdk = import(AI_SDK).then(m => m.default || m.Anthropic).catch(e => { _sdk = null; throw new Error("The AI library could not be loaded. Check your connection and try again."); }));
-    async function askAi(M, mm) {
+    // Returns { notes, model, usd }. forceModel is the AI model window's Test asking for one model in particular.
+    async function askAi(M, mm, forceModel) {
         const Anthropic = await sdk();
         const client = new Anthropic({ apiKey: aiKey(), dangerouslyAllowBrowser: true });      // the owner's own key, straight to Claude
-        let model = AI_MODEL; try { if (window.aiModels) model = await window.aiModels.modelFor("overdueAc"); } catch (e) { }
+        let model = forceModel || AI_MODEL; if (!forceModel) try { if (window.aiModels) model = await window.aiModels.modelFor("overdueAc"); } catch (e) { }
         let res;
         try {
             res = await client.beta.messages.create({
@@ -307,8 +308,22 @@
         if (res.stop_reason === "refusal") throw new Error("The AI service declined to write the notes.");
         let out; try { out = JSON.parse(res.content.filter(b => b.type === "text").map(b => b.text).join("")); } catch (e) { throw new Error("The AI answer could not be understood. Try again."); }
         if (!out || !Array.isArray(out.notes)) throw new Error("The AI answer could not be understood. Try again.");
-        try { if (window.aiModels) window.aiModels.log({ tool: "overdueAc", key: "overdueAc", model: res.model || model, usage: res.usage, usd: window.aiModels.usd(res.model || model, res.usage), what: "Overdue Accounts email notes written (" + mm.kind + " days)" }); } catch (e) { }
-        return out.notes.map(n => String(n).trim()).filter(Boolean).slice(0, 6);
+        const ran = res.model || model; let usd = 0;
+        try { if (window.aiModels) { usd = window.aiModels.usd(ran, res.usage); window.aiModels.log({ tool: "overdueAc", key: "overdueAc", model: ran, usage: res.usage, usd: usd, what: (forceModel ? "Test in the AI model window: " : "") + "Overdue Accounts email notes (" + mm.kind + " days)", test: !!forceModel }); } } catch (e) { }
+        return { notes: out.notes.map(n => String(n).trim()).filter(Boolean).slice(0, 6), model: ran, usd: usd };
+    }
+    // The AI model window's Test: the notes one given model writes for the email picked on the tab (40 or 45 days), from
+    // the accounts as Wiise has them now. Nothing on the tab changes and nothing is emailed.
+    async function aiTest(modelId) {
+        if (!aiKey()) throw new Error("No Overdue Accounts key is saved in this browser. Open the Overdue Accounts tab and save the key there first.");
+        if (!S.model && S.status !== "loading") await load();
+        for (let i = 0; i < 400 && S.status === "loading"; i++) await new Promise(r => setTimeout(r, 300));
+        const M = S.model;
+        if (!M) throw new Error(S.err || "The accounts could not be read from Wiise. Open the Overdue Accounts tab, press Reload, then run the test again.");
+        const mm = mailOf(M, S.mail.kind, S.mail.scope);
+        if (!mm.n) throw new Error("The email picked on the Overdue Accounts tab has no accounts in it. Pick the other email, or Everyone at that stage, then run the test again.");
+        const a = await askAi(M, mm, modelId);
+        return { model: a.model, usd: a.usd, html: '<div class="aim-dim">' + esc((mm.kind === "40" ? "40-day warning" : "45-day on hold") + " email, " + plural(mm.n, "account") + ", " + fmtMoneyFull(mm.total)) + '</div><ul class="aim-points">' + a.notes.map(n => "<li>" + esc(n) + "</li>").join("") + "</ul>" };
     }
 
     async function emailDraft() {
@@ -340,7 +355,7 @@
             try { localStorage.setItem(AI_KEY, v); } catch (e) { AI.err = "This browser would not keep the key (private window?)."; renderMail(); return; }
             AI.keyEdit = false; AI.err = ""; AI.note = "Key saved in this browser only.";
         }
-        else if (what === "notes") return run("notes", async () => { const M = S.model, k = mailKey(); AI.notes = await askAi(M, mailOf(M, S.mail.kind, S.mail.scope)); AI.notesFor = k; });
+        else if (what === "notes") return run("notes", async () => { const M = S.model, k = mailKey(); AI.notes = (await askAi(M, mailOf(M, S.mail.kind, S.mail.scope))).notes; AI.notesFor = k; });
         else if (what === "nonotes") { AI.notes = null; AI.notesFor = ""; }
         else if (what === "send") return run("send", async () => { const x = await emailDraft(); AI.note = "Sent to " + x.to.join(", ") + " with " + plural(x.files, "Excel file") + " attached. The account managers were not emailed."; });
         else if (what === "xlsx") { try { const M = S.model; for (const f of workbooksOf(M, mailOf(M, S.mail.kind, S.mail.scope))) XLSX.writeFile(f.wb, f.name); } catch (e) { AI.err = "The Excel files could not be made: " + String(e.message || e); } }
@@ -504,6 +519,6 @@
     }
 
     window.renderOverdueAc = render;
-    window.overdueAc = { state: S, build, mailOf, mailHtml, workbooksOf, subjectOf, factsOf, reload: load, HOLD_NOTE,
+    window.overdueAc = { ai: { test: aiTest }, state: S, build, mailOf, mailHtml, workbooksOf, subjectOf, factsOf, reload: load, HOLD_NOTE,
         inject(raw, today, holidays) { S.model = build(raw, today || melToday(), holidays || new Set()); S.status = "ready"; S.at = "test"; render(); } };
 })();
