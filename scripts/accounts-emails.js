@@ -27,6 +27,10 @@
 //   Popup Notes are added by accounts receivable by hand.
 //   Blocked = All is set on the customer card only for accounts in the
 //   45-day on-hold email, and only while OVERDUE_BLOCK_LIVE is "true".
+//   PAUSED since 2026-12-14 (Faik): the variable is "false". While paused
+//   the 45-day email goes as "Past 45 Days" (accounts receivable reviews
+//   and holds by hand), the run does not fail, and the log marks those
+//   accounts "paused" so the robot never blocks them later.
 //
 // Env:
 //   BC_TENANT, BC_CLIENT_ID, BC_REFRESH_TOKEN   the robot's Microsoft sign-in (Wiise + Graph Mail.Send + Files)
@@ -57,6 +61,9 @@ const TRADE_TO = 12 * 60;                             // the Trade A/C email is 
 const TRADE_RETRY_MS = 5 * 60 * 1000;                 // a failed Trade A/C email gets one more try after 5 minutes, then the day is cut off
 const WAIT_AFTER_DAILY_MS = 5 * 60 * 1000;            // "about 5 minutes after the Daily Snapshot"
 const HOLD_DAYS = 5;                                  // keep in step with overdue-accounts.js
+// BLOCKING PAUSED since 2026-12-14 (Faik): OVERDUE_BLOCK_LIVE is "false", so the robot writes nothing to Wiise. The
+// 45-day email still goes, worded "Past 45 Days". He will switch blocking back on later; only on his word.
+const BLOCK_PAUSED = !flag(process.env.OVERDUE_BLOCK_LIVE);
 const COL = { page: "#f4f1eb", ink: "#2d2a24" };      // the linen theme, as the Daily Snapshot email
 const LOG_FILE = "/overdue-accounts/log.json", SENT_NOTE = "/snapshots/accounts-emails.sent.json", DAILY_NOTE = "/snapshots/daily-email.sent.json";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -195,7 +202,7 @@ const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
 const dayOff = iso => { const w = new Date(iso + "T12:00:00Z").getUTCDay(); return w === 0 || w === 6 || HOLIDAYS.has(iso) || SHUTDOWNS.some(r => iso >= r[0] && iso <= r[1]); };
 const roll = iso => { while (dayOff(iso)) iso = addDays(iso, 1); return iso; };
 // Pure: what today's emails cover, and what the log looks like once they have gone. Nothing is read or sent here.
-function overduePlan(M, logIn) {
+function overduePlan(M, logIn, paused = BLOCK_PAUSED) {
     const today = M.today, log = { started: (logIn && logIn.started) || "", accounts: Object.assign({}, logIn && logIn.accounts), sent: ((logIn && logIn.sent) || []).slice(-400) };
     const first = !log.started, by = new Map(M.accounts.map(a => [a.no, a]));
     const live = a => a && a.oldest && (a.stage === "warn" || a.stage === "hold");
@@ -208,7 +215,11 @@ function overduePlan(M, logIn) {
         if (!e && live(a)) {
             if (first && a.stage === "hold") { info.push(a); log.accounts[a.no] = { due: a.oldest.due, info: today }; }
             else { const holdDue = roll(addDays(today, HOLD_DAYS)); a.holdDay = holdDue; warn.push(a); log.accounts[a.no] = { due: a.oldest.due, warned: today, holdDue }; }
-        } else if (e && e.warned && !e.held && today >= e.holdDue && a.oldest) { a.holdDay = today; hold.push(a); e.held = today; }
+        } else if (e && e.warned && !e.held && !e.paused && today >= e.holdDue && a.oldest) {
+            // While blocking is paused the account is marked "paused", not "held": it reached day 45 and was NOT blocked,
+            // and it is never blocked later by the robot, also not after blocking is switched back on.
+            a.holdDay = today; hold.push(a); if (paused) e.paused = today; else e.held = today;
+        }
     }
     log.started = log.started || today;
     return { first, warn, info, hold, log };
@@ -229,14 +240,17 @@ async function overdueMails(M, plan) {
     await one("40", plan.warn, false);
     // Accounts already past 45 days on the first run are left out of every email (Faik, 2026-12-10). They are still
     // noted in the log, so the robot never warns or blocks them; accounts receivable deals with them by hand.
-    await one("45", plan.hold, false);
+    // Blocking paused (Faik, 2026-12-14): the 45-day email still goes, worded "Past 45 Days / accounts receivable is
+    // reviewing", because nothing is put on hold by the robot.
+    await one("45", plan.hold, BLOCK_PAUSED);
     return mails;
 }
 // Day 45: Blocked = All on the customer card, through the same customers page the tab reads. Only for the accounts
 // in today's 45-day on-hold email. Unblocking is done by hand, never here. Returns the accounts it could not set.
 async function blockAccounts(list) {
     if (!list.length) return [];
-    if (!flag(process.env.OVERDUE_BLOCK_LIVE) || OWNER_ONLY || DRY) { console.log("  Blocked = All NOT written (" + (OWNER_ONLY || DRY ? "test run" : "OVERDUE_BLOCK_LIVE is not \"true\"") + "): would be set for " + list.map(a => a.no).join(", ")); return OWNER_ONLY || DRY ? [] : list.map(a => a.no); }
+    if (BLOCK_PAUSED) { console.log("  Blocking is PAUSED (OVERDUE_BLOCK_LIVE is not \"true\"): nothing written to Wiise. Reached day 45, not blocked: " + list.map(a => a.no).join(", ")); return []; }
+    if (OWNER_ONLY || DRY) { console.log("  Blocked = All NOT written (test run): would be set for " + list.map(a => a.no).join(", ")); return []; }
     const base = F.BC_API_URL + "/companies(" + (await F.bcGetCompanyId()) + ")/customers", failed = [];
     for (const a of list) {
         try {
