@@ -794,12 +794,12 @@ if (require.main === module) (async () => {
         tool = await openTool(dir);
         const setup = JSON.parse(await tool.ev(PAGE_SETUP, "load the snapshot"));
         // Closed for Christmas today (the budget workbook's "Xmas Closure" sheet): no scheduled email; a run by hand still sends.
-        if (local < 0 && !BY_HAND && setup.closedToday) { console.log("Christmas closure � no email."); return; }
+        if (local < 0 && !BY_HAND && setup.closedToday) { console.log("Christmas closure — no email."); return; }
         const plan = JSON.parse(await tool.ev("(" + pageLib.toString() + ")(" + JSON.stringify(cfg) + ")", "work out the figures"));
         if (tool.pageErrors.length) console.warn("  page messages: " + tool.pageErrors.slice(0, 5).join(" || "));
         const mail = await buildMail(tool, plan, chosen ? chosen.meta : { slot: "0500", fetchedAtMelbourne: setup.asOf }, cfg.asOf);
         if (local < 0) await saveUsage();
-        console.log("Email for " + plan.today + (cfg.asOf ? " (test date)" : "") + ": " + plan.kinds.join(" + ") + " · " + setup.invoices + " invoices in the snapshot · " + setup.targetFiles + " targets file(s) � " + (setup.closures || 0) + " Christmas closure(s) read"
+        console.log("Email for " + plan.today + (cfg.asOf ? " (test date)" : "") + ": " + plan.kinds.join(" + ") + " · " + setup.invoices + " invoices in the snapshot · " + setup.targetFiles + " targets file(s) · " + (setup.closures || 0) + " Christmas closure(s) read"
             + (setup.skipped.length ? " · skipped " + setup.skipped.length : "") + " · " + mail.blocks.map(b => b.kind + " picture " + Math.round(b.clip.width * b.scale) + "×" + Math.round(b.clip.height * b.scale) + " px, " + (b.png.length / 1024).toFixed(0) + " KB"
             + (b.points ? ", with points" : ", no points")).join(" · ") + " (" + THEME + " theme)");
         if (local >= 0) {
