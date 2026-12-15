@@ -96,8 +96,9 @@ async function spReadJson(p) {
 const SLOT_LABEL = { "0500": "Morning", "1100": "Midday", "1700": "Evening" };   // keep in step with SLOTS in snapshot.js
 const SENT_NOTE = "/snapshots/daily-email.sent.json";
 // Christmas shutdown (Faik, 2026-12-10): closed from Thu 24 Dec 2026, reopening Mon 4 Jan 2027. No scheduled email on
-// these days; a run by hand still sends. Add each year's dates as [first closed day, last closed day], and keep in
-// step with SHUTDOWNS in accounts-emails.js.
+// these days; a run by hand still sends. Since 2026-12-15 the dates come from the "Xmas Closure" sheet of the budget
+// workbooks (the page reads them: closedToday in PAGE_SETUP), so each new year's closure needs nothing here; this
+// list stays as the safety net for the first year. accounts-emails.js keeps its own SHUTDOWNS list.
 const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
 function melbourneNow() {
     const parts = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", year: "numeric", month: "2-digit", day: "2-digit",
@@ -217,7 +218,8 @@ const PAGE_SETUP = `(async () => {
         }
         applyTargetsSelection();
     }
-    return JSON.stringify({ invoices: state.invoices.length, asOf: state.dataAsOf || "", targetFiles: (spTargets.files || []).length, skipped: spTargets.skipped || [] });
+    return JSON.stringify({ invoices: state.invoices.length, asOf: state.dataAsOf || "", targetFiles: (spTargets.files || []).length, skipped: spTargets.skipped || [],
+        closures: closureRanges.length, closedToday: CLOSURE_DAYS.has(localISO(new Date())) });
 })()`;
 
 // Everything in pageLib runs inside the tool's page (it is turned into
@@ -499,7 +501,7 @@ function pageLib(cfg) {
             const st = document.createElement("style");
             st.textContent = ".sidebar, .header, .toolbar, #tabStrip, #filterChips, .filter-chips, #themePicker, .progress, #busyWrap, #exportMenu, #helpTip { display: none !important; }"
                 + " .app { display: block !important; } .main { margin: 0 !important; width: auto !important; } .container { padding: 18px 20px !important; max-width: none !important; }"
-                + " section[data-tab-content='dailySnapshot'] .rr-tgt, section[data-tab-content='dailySnapshot'] [data-ds-goto], #dsEmpty, #dsKits .panel-header .meta { display: none !important; }"
+                + " section[data-tab-content='dailySnapshot'] .rr-tgt, section[data-tab-content='dailySnapshot'] [data-ds-goto], #dsEmpty, #dsKits .panel-header .meta, #dsPeriodWrap { display: none !important; }"
                 + " #mailSum .ds-pct i { font-weight: 700; }";
             document.head.appendChild(st); M.styled = true;
         }
@@ -791,6 +793,8 @@ if (require.main === module) (async () => {
         } else await collectFromSharePoint(dir, chosen.meta);
         tool = await openTool(dir);
         const setup = JSON.parse(await tool.ev(PAGE_SETUP, "load the snapshot"));
+        // Closed for Christmas today (the budget workbook's "Xmas Closure" sheet): no scheduled email; a run by hand still sends.
+        if (local < 0 && !BY_HAND && setup.closedToday) { console.log("Christmas closure — no email."); return; }
         const plan = JSON.parse(await tool.ev("(" + pageLib.toString() + ")(" + JSON.stringify(cfg) + ")", "work out the figures"));
         if (tool.pageErrors.length) console.warn("  page messages: " + tool.pageErrors.slice(0, 5).join(" || "));
         const mail = await buildMail(tool, plan, chosen ? chosen.meta : { slot: "0500", fetchedAtMelbourne: setup.asOf }, cfg.asOf);

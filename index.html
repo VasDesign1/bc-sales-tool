@@ -14467,10 +14467,87 @@ const VIC_PUBLIC_HOLIDAYS = new Set([
 function localISO(d) {
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
+// ---- Christmas closure (Faik, 2026-12-15) ----
+// Read from the "Xmas Closure" sheet of the budget workbooks in the Sales
+// Budgets-Targets folder (one workbook per financial year, each with its own
+// closure sheet; every workbook's closures are used). A row "Closed" and a
+// row "Open", each with a date. The days strictly between the two are not
+// selling days; the Closed day (a morning's trading) and the Open day count
+// as normal. Sales side only: Overdue Accounts keeps its own day counting,
+// which is why VIC_PUBLIC_HOLIDAYS itself is left alone.
+// The last dates read are remembered in this browser, so the day counts are
+// right from the first paint, before the workbooks have been read again.
+const CLOSURE_DAYS = new Set();          // "YYYY-MM-DD" of every closed day
+let closureRanges = [];                  // [{ closed: "2026-12-23", open: "2027-01-04" }]
+const CLOSURE_CACHE_KEY = "bcSalesClosures";
+function closureISO(iso, add) { const a = iso.split("-").map(Number); return localISO(new Date(a[0], a[1] - 1, a[2] + (add || 0))); }
+// Takes the list in; true when the closed days changed.
+function setClosures(list, remember) {
+    const seen = new Set(), out = [], isDay = s => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
+    for (const c of list || []) {
+        if (!c || !isDay(c.closed) || !isDay(c.open) || c.open <= c.closed) continue;
+        if (closureISO(c.closed, 92) < c.open) continue;                 // longer than three months: a typing slip, not a closure
+        const k = c.closed + "|" + c.open;
+        if (!seen.has(k)) { seen.add(k); out.push({ closed: c.closed, open: c.open }); }
+    }
+    out.sort((a, b) => a.closed.localeCompare(b.closed));
+    const before = [...CLOSURE_DAYS].sort().join();
+    CLOSURE_DAYS.clear();
+    for (const c of out) for (let d = closureISO(c.closed, 1); d < c.open; d = closureISO(d, 1)) CLOSURE_DAYS.add(d);
+    closureRanges = out;
+    if (remember) { try { localStorage.setItem(CLOSURE_CACHE_KEY, JSON.stringify(out)); } catch (e) { /* private window */ } }
+    return before !== [...CLOSURE_DAYS].sort().join();
+}
+try { setClosures(JSON.parse(localStorage.getItem(CLOSURE_CACHE_KEY) || "[]")); } catch (e) { /* nothing remembered */ }
+// A date cell of the closure sheet → "YYYY-MM-DD" (Excel date, or text typed the Australian way, day first).
+function closureCellDate(v) {
+    if (v instanceof Date && !isNaN(v)) return localISO(v);
+    if (typeof v === "number" && v > 20000 && v < 80000) { const d = XLSX.SSF.parse_date_code(v); return d ? d.y + "-" + String(d.m).padStart(2, "0") + "-" + String(d.d).padStart(2, "0") : null; }
+    if (typeof v === "string") {
+        let m = v.trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+        if (m) { let y = parseInt(m[3]); if (y < 100) y += 2000; const mo = parseInt(m[2]), d = parseInt(m[1]); return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? y + "-" + String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0") : null; }
+        m = v.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return m[0];
+    }
+    return null;
+}
+// Rows of a closure sheet → [{ closed, open }]: each "Closed" row pairs with the next "Open" row.
+function parseClosureRows(rows) {
+    const out = [];
+    let closed = null;
+    for (const row of rows) {
+        const cells = row || [];
+        const label = cells.find(v => typeof v === "string" && /^\s*(clos|shut|open|re-?open|back)/i.test(v));
+        if (!label) continue;
+        let date = null;
+        for (const v of cells) { if (v !== label) { date = closureCellDate(v); if (date) break; } }
+        if (!date) continue;
+        if (/^\s*(clos|shut)/i.test(label)) closed = date;
+        else if (closed) { if (date > closed) out.push({ closed, open: date }); closed = null; }
+    }
+    return out;
+}
+// "Christmas closure 24 Dec to 3 Jan" when a closure takes at least one selling day out of start..end; "" otherwise.
+function closureNoteFor(start, end) {
+    const lo = localISO(start), hi = localISO(end), notes = [];
+    const lbl = iso => { const a = iso.split("-").map(Number); return new Date(a[0], a[1] - 1, a[2]).toLocaleDateString("en-AU", { day: "numeric", month: "short" }); };
+    for (const c of closureRanges) {
+        const first = closureISO(c.closed, 1), last = closureISO(c.open, -1);
+        let takes = false;
+        for (let d = first; d <= last && !takes; d = closureISO(d, 1)) {
+            if (d < lo || d > hi || VIC_PUBLIC_HOLIDAYS.has(d)) continue;
+            const a = d.split("-").map(Number), wd = new Date(a[0], a[1] - 1, a[2]).getDay();
+            if (wd !== 0 && wd !== 6) takes = true;
+        }
+        if (takes) notes.push("Christmas closure " + lbl(first) + " to " + lbl(last));
+    }
+    return notes.join("; ");
+}
 function isSellingDay(d) {
     const day = d.getDay();
     if (day === 0 || day === 6) return false;
-    return !VIC_PUBLIC_HOLIDAYS.has(localISO(d));
+    const iso = localISO(d);
+    return !VIC_PUBLIC_HOLIDAYS.has(iso) && !CLOSURE_DAYS.has(iso);
 }
 function sellingDaysInRange(start, end) {
     if (start > end) return 0;
@@ -14641,12 +14718,14 @@ function spTargetsMonthKey(v) {
 // "Jane Smith" → "JS": first letter of each word (Wiise salesperson codes are the initials).
 function spInitials(name) { return (name || "").split(/[\s\-]+/).filter(Boolean).map(w => w[0]).join(""); }
 function parseTargetsWorkbook(wb) {
-    const out = { months: new Set(), names: {}, sales: {}, margin: {}, blocks: 0,
+    const out = { months: new Set(), names: {}, sales: {}, margin: {}, blocks: 0, closures: [],
                   branch: { months: new Set(), names: {}, sales: {}, margin: {} } };
     for (const sn of wb.SheetNames) {
         const ws = wb.Sheets[sn];
         if (!ws || !ws["!ref"]) continue;
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
+        // The Christmas closure sheet ("Xmas Closure"): dates only, no targets.
+        if (/closure|shutdown|xmas|christmas/i.test(sn)) { out.closures.push(...parseClosureRows(rows)); continue; }
         const branchSheet = /branch|location|store/i.test(sn);
         for (let r = 0; r < rows.length; r++) {
             const row = rows[r] || [];
@@ -14759,7 +14838,10 @@ async function loadSalespersonTargets(force) {
         spTargets.status = "error"; spTargets.error = e.message || String(e);
     }
     paintTargetsStatus();
-    if (TARGET_TABS.has(state.tab)) renderCurrentTab();
+    // New closure dates change the selling days on every tab that shows them.
+    const closuresChanged = !!spTargets.closuresChanged;
+    spTargets.closuresChanged = false;
+    if (TARGET_TABS.has(state.tab) || closuresChanged) renderCurrentTab();
 }
 // Which files are ticked. Kept for this browser session only (Faik,
 // 2026-10-13): every file is ticked again when the tool is next opened.
@@ -14789,6 +14871,11 @@ function applyTargetsSelection() {
     spTargets.months = [...merged.months].sort(); spTargets.names = merged.names; spTargets.sales = merged.sales; spTargets.margin = merged.margin;
     spTargets.branch = { months: [...mergedB.months].sort(), names: mergedB.names, sales: mergedB.sales, margin: mergedB.margin };
     spTargets.files = used.slice().reverse();
+    // Christmas closures: from every workbook in the folder, ticked or not, so
+    // unticking a targets file never changes the selling-day counts.
+    const closures = [];
+    for (const f of (spTargets.all || [])) closures.push(...((f.parsed && f.parsed.closures) || []));
+    if (setClosures(closures, true)) spTargets.closuresChanged = true;
     spTargets.status = "ready";
 }
 // Click on the status → small list of the folder's files with a tick each.
@@ -15676,6 +15763,14 @@ function renderDailySnapshot() {
         : "adds " + fmtMoneyFull(f.sniGp) + ", assuming shipped goods earn the same margin";
 
     $("dsSdTotal").textContent = fmtInt(f.sd.total);
+    {   // why the total is lower than the calendar suggests: the Christmas closure, when it falls in this period
+        const tile = $("dsSdTotal").parentElement, a = f.mk.split("-").map(Number);
+        const text = f.win ? closureNoteFor(f.win.start, f.win.end) : closureNoteFor(new Date(a[0], a[1] - 1, 1), new Date(a[0], a[1], 0));
+        let note = tile.querySelector(".sd-note");
+        if (!note) { note = document.createElement("div"); note.className = "sub sd-note"; tile.appendChild(note); }
+        note.textContent = text ? "(" + text + ")" : "";
+        note.style.display = text ? "" : "none";
+    }
     paintSdPassed($("dsSdPassed"), f.sd, f.mk, yearView);
     $("dsSdRemaining").textContent = fmtInt(f.sd.remaining);
     $("dsSdPct").textContent = f.sd.total ? fmtPct(f.sd.passed / f.sd.total) : "—";
