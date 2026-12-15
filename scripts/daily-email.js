@@ -512,6 +512,14 @@ function pageLib(cfg) {
             daily().style.display = "";
             if (cfg.asOf) document.getElementById("dsAsOf").textContent = "Test: figures rewound to the morning of " + longLbl(cfg.asOf) + ". Shipped Not Invoiced is today's and cannot be rewound.";
             r.daily = { f: dsSnapshotFigures(), names: { branch: spBudgetNames("branch"), salesperson: spBudgetNames("salesperson") }, asOf: state.dataAsOf || "", today };
+            // A Christmas closure that takes selling days out of this month: the last dot point says so (Faik, 2026-12-15).
+            r.closureNote = "";
+            if (closureNoteFor(D(todayMk + "-01"), D(monthEnd(todayMk)))) {
+                const c = closureRanges.find(x => x.closed <= monthEnd(todayMk) && x.open > todayMk + "-01");
+                const day = s => { const d = D(s); return WDL[d.getDay()] + " " + d.getDate() + " " + MNL[d.getMonth()]; };
+                if (c) r.closureNote = "Selling days, run rates and required daily figures are adjusted for the **Christmas closure**: we close" + (c.closedAt ? " at " + c.closedAt : "") + " on **" + day(c.closed)
+                    + "** and reopen" + (c.openAt ? " at " + c.openAt : "") + " on **" + day(c.open) + "**, so " + MNL[+todayMk.slice(5) - 1] + " has **" + sdTot(todayMk) + " selling days**.";
+            }
         } else {
             document.querySelectorAll("section[data-tab-content]").forEach(s => s.style.display = "none");
             const s = mine(); s.innerHTML = kind === "weekly" ? weeklyHtml() : monthlyHtml(); s.style.display = "";
@@ -734,6 +742,7 @@ async function buildMail(tool, plan, snapshot, asOf) {
         if (b.kind === "daily") {
             const f = b.daily.f;
             b.points = await writeCommentary(COMMENTARY_SYSTEM, commentaryInput(b.daily), "daily");
+            if (b.closureNote) b.points = (b.points ? String(b.points).trimEnd() + "\n" : "") + "- " + b.closureNote;      // always the last point; written here, not by the model
             b.caption = f.monthLabel.toUpperCase() + " SO FAR";
             b.alt = "Daily Snapshot for " + f.monthLabel + ": sales plus shipped not invoiced " + money0(f.total) + ", gross profit " + money0(f.gp) + " (" + (f.gpPct * 100).toFixed(2) + "%).";
         } else if (b.kind === "weekly") {

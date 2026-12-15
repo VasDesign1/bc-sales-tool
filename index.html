@@ -14488,7 +14488,7 @@ function setClosures(list, remember) {
         if (!c || !isDay(c.closed) || !isDay(c.open) || c.open <= c.closed) continue;
         if (closureISO(c.closed, 92) < c.open) continue;                 // longer than three months: a typing slip, not a closure
         const k = c.closed + "|" + c.open;
-        if (!seen.has(k)) { seen.add(k); out.push({ closed: c.closed, open: c.open }); }
+        if (!seen.has(k)) { seen.add(k); out.push({ closed: c.closed, open: c.open, closedAt: typeof c.closedAt === "string" ? c.closedAt : "", openAt: typeof c.openAt === "string" ? c.openAt : "" }); }
     }
     out.sort((a, b) => a.closed.localeCompare(b.closed));
     const before = [...CLOSURE_DAYS].sort().join();
@@ -14511,10 +14511,16 @@ function closureCellDate(v) {
     }
     return null;
 }
-// Rows of a closure sheet → [{ closed, open }]: each "Closed" row pairs with the next "Open" row.
+// A time cell of the closure sheet ("12PM", "6.30AM", or an Excel time) → "12 PM" / "6:30 AM"; "" when there is none.
+function closureCellTime(v) {
+    if (typeof v === "number" && v > 0 && v < 1) { const t = Math.round(v * 1440), h = Math.floor(t / 60) % 24, m = t % 60; return (h % 12 || 12) + (m ? ":" + String(m).padStart(2, "0") : "") + (h < 12 ? " AM" : " PM"); }
+    if (typeof v === "string") { const m = v.trim().match(/^(\d{1,2})(?:[.:](\d{2}))?\s*([ap])\.?m\.?$/i); if (m) return parseInt(m[1]) + (m[2] && m[2] !== "00" ? ":" + m[2] : "") + " " + m[3].toUpperCase() + "M"; }
+    return "";
+}
+// Rows of a closure sheet → [{ closed, open, closedAt, openAt }]: each "Closed" row pairs with the next "Open" row.
 function parseClosureRows(rows) {
     const out = [];
-    let closed = null;
+    let closed = null, closedAt = "";
     for (const row of rows) {
         const cells = row || [];
         const label = cells.find(v => typeof v === "string" && /^\s*(clos|shut|open|re-?open|back)/i.test(v));
@@ -14522,8 +14528,10 @@ function parseClosureRows(rows) {
         let date = null;
         for (const v of cells) { if (v !== label) { date = closureCellDate(v); if (date) break; } }
         if (!date) continue;
-        if (/^\s*(clos|shut)/i.test(label)) closed = date;
-        else if (closed) { if (date > closed) out.push({ closed, open: date }); closed = null; }
+        let at = "";
+        for (const v of cells) { if (v !== label) { at = closureCellTime(v); if (at) break; } }
+        if (/^\s*(clos|shut)/i.test(label)) { closed = date; closedAt = at; }
+        else if (closed) { if (date > closed) out.push({ closed, open: date, closedAt, openAt: at }); closed = null; }
     }
     return out;
 }
