@@ -7,8 +7,8 @@
    and the new value. Also new and deleted records, and the lists that
    hang off the card when Wiise logs them.
 
-   ALLOW-LIST (OPERATIONS_VIEWERS): the nav links carry class operationsNav and the tabs
-   are in OPERATIONS_TABS (index.html).
+   WHO SEES IT (permissions.js): the nav links carry class operationsNav and the tabs
+   are listed in the Permissions window.
 
    ONE page, three uses: the markup is built once in #icRoot and MOVED
    into whichever of the three tab sections is open; KINDS below says

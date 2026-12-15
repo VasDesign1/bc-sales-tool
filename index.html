@@ -1995,7 +1995,7 @@
             <a data-tab="keyCustomers" class="stub restrictedNav" style="display:none;">Key Customer Sales</a>
             <a data-tab="ordersPastDel" class="stub restrictedNav" style="display:none;">Orders past Delivery</a>
 
-            <!-- Finance group has its own allow-list (PNL_VIEWERS), separate from the owner-only groups above. -->
+            <!-- The restricted classes below only set the starting access and hide the links until the sign-in is known; who sees what is decided in permissions.js. -->
             <div class="group-label financeNav" style="display:none;">Finance</div>
             <a data-tab="pnl" class="financeNav" style="display:none;">Profit &amp; Loss (Ledger)</a>
             <!-- Trade A/C 2420 (trade-account.js): owner-only trial (Faik, 2026-12-09). The Finance label above shows for him as a P&L viewer. -->
@@ -2019,8 +2019,10 @@
             <div style="display:flex; align-items:center; gap:18px;">
                 <div style="display:flex; flex-direction:column; gap:5px;">
                     <h2 id="headerTitle">Daily Snapshot</h2>
-                    <!-- Owner-only trial (ownerUi): shown by updateRestrictedNav for the owner account only -->
-                    <span id="tabViewWrap" class="ws-wrap ownerUi" style="display:none;" title="Tab view: sidebar off, tabs across the top"><span class="ws-switch" id="tabViewSwitch"><span class="ws-knob"></span></span>TAB VIEW</span>
+                    <!-- Tab View: shown to the people ticked for it in the Permissions window (the owner alone to begin with) -->
+                    <span id="tabViewWrap" class="ws-wrap" style="display:none;" title="Tab view: sidebar off, tabs across the top"><span class="ws-switch" id="tabViewSwitch"><span class="ws-knob"></span></span>TAB VIEW</span>
+                    <!-- Permissions window (permissions.js), Faik 2026-12-15: owner only -->
+                    <button type="button" class="theme-btn restrictedNav" id="permBtn" title="Who sees which tab, button and section. Only you see this button." style="display:none; margin-left:0; align-self:flex-start; padding:3px 10px; font-size:10.5px;">Permissions</button>
                 </div>
                 <button class="btn btn-primary" id="loadBtn" disabled>Load sales</button>
                 <span style="position:relative; display:inline-block;">
@@ -2034,7 +2036,7 @@
                         </div>
                     </div>
                 </span>
-                <!-- Export: finance group only (EXPORT_VIEWERS; shown by applyExportAccess). Logic in export.js -->
+                <!-- Export: shown by applyExportAccess to the people ticked for it in the Permissions window. Logic in export.js -->
                 <button class="btn btn-primary exportUi" id="exportBtn" style="display:none;"
                     title="Export what is on this tab to Excel: the whole tab, the tiles, any table, or any chart (numbers or picture).">Export ▾</button>
             </div>
@@ -2505,7 +2507,7 @@
                     <div class="kpi k-cust"><div class="label">Outstanding Invoices</div><div class="value" id="kpiPipeOiAmt">—</div><div class="sub" id="kpiPipeOiSub">invoiced, unpaid (in range)</div></div>
                 </div>
 
-                <!-- Sales reconciliation to the P&L. Hidden for everyone except SRECON_VIEWERS (see updateRestrictedNav). -->
+                <!-- Sales reconciliation to the P&L. Shown to the people ticked for it in the Permissions window (see updateRestrictedNav). -->
                 <div class="sreconWrap" style="display:none;">
                     <fieldset class="srecon-frame">
                     <legend>Reconciliation to the P&amp;L<span>sales tool figures bridged to the general ledger · restricted view</span></legend>
@@ -4572,6 +4574,7 @@
 
 <script src="bc-fetchers.js"></script>
 <script src="cost-engine.js"></script>
+<script src="permissions.js"></script>
 <script>
 // ============================================================
 // BROWSER AUTH (MSAL) + PROGRESS UI
@@ -6028,7 +6031,22 @@ function truncate(s, n) { s = s || ""; return s.length > n ? s.slice(0, n - 1) +
 // VIEW / TAB ROUTING
 // ============================================================
 function setActiveTab(name) {
+    // A tab this person may not see: a link to it says so; when it is the open one (access taken away), the first tab they may see opens.
+    if (!permissions.canTab(name)) {
+        if (name !== state.tab && permissions.canTab(state.tab)) { permissions.notice("You do not have access to that tab. Please speak to Faik if you need it."); return; }      // stay where they are
+        const first = permissions.firstTab();
+        if (!first) {      // no tab at all
+            state.tab = ""; state.drill = null;
+            document.querySelectorAll("section[data-tab-content], .drill").forEach(el => { el.style.display = "none"; });
+            document.getElementById("headerTitle").textContent = "Sales Analytics";
+            permissions.showNone(true);
+            return;
+        }
+        name = first;
+    }
+    permissions.showNone(false);
     state.tab = name;
+    permissions.opened(name);      // for the visits list in the Permissions window
     state.drill = null;
     // After a fast load, quote / blanket / returns data hasn't been
     // fetched yet — pull it the first time one of those tabs opens.
@@ -9325,7 +9343,7 @@ function renderOverview() {
     document.getElementById("kpiQty").textContent      = fmtInt(totalQty);
     paintAdjustedKpis("kpi", totalRev, totalGp);
     paintPipelineKpis();
-    sreconPaint(totalRev, totalGp);   // Overview reconciliation rows (SRECON_VIEWERS only; no-op otherwise)
+    sreconPaint(totalRev, totalGp);   // Overview reconciliation rows (only for people allowed to see them; no-op otherwise)
 
     renderFilterChips();
     renderTrendChart();
@@ -16869,7 +16887,7 @@ function pnlClassify(no, acct) {
     return { group: "Not in mapping", sub: "Wiise: " + (wg === "Unclassified" ? "(blank)" : wg), sign: wiiseSign, role: "other", wiiseGroup: wg };
 }
 function pnlSignedBy(sign, debit, credit) { return sign === "credit" ? credit - debit : debit - credit; }
-function pnlIsOwner() { return PNL_VIEWERS.has(currentSignInName()); }
+function pnlIsOwner() { return permissions.canTab("pnl"); }
 function pnlWiiseLink(field, value, title) {
     const url = "https://businesscentral.dynamics.com/" + BC_CONFIG.tenantId + "/" + BC_CONFIG.environment
         + "?page=20&filter=" + encodeURIComponent("'" + field + "' IS '" + value + "'");
@@ -16933,7 +16951,7 @@ function pnlPaintBackButtons() {
 }
 
 async function loadPnl() {
-    if (!pnlIsOwner()) { alert("This tab is limited to the Finance allow-list."); return; }
+    if (!pnlIsOwner()) { alert("You do not have access to this tab. Please speak to Faik."); return; }
     const { from, to } = pnlToolbarRange();
     if (!from || !to || from > to) { alert("Set a valid From / To range in the toolbar first."); return; }
     const days = Math.round((new Date(to + "T00:00:00") - new Date(from + "T00:00:00")) / 86400000) + 1;
@@ -17392,7 +17410,7 @@ function pnlExportCsv() {
 }
 
 // ============================================================
-// OVERVIEW — RECONCILIATION ROWS TO THE P&L  (SRECON_VIEWERS only)
+// OVERVIEW — RECONCILIATION ROWS TO THE P&L  (only for people allowed to see them)
 // ============================================================
 // Two KPI rows under the Overview pipeline tiles that bridge the sales
 // tool's figures to the P&L, in the layout Finance asked for (reconciled
@@ -17486,7 +17504,7 @@ let sreconTried = "";             // range already attempted, so a failure doesn
 let sreconError = "";             // last fetch error, surfaced with a retry button
 state.srglAccounts = new Map();   // account number -> display name, travels with the ledger slice
 
-function sreconIsViewer() { return SRECON_VIEWERS.has(currentSignInName()); }
+function sreconIsViewer() { return permissions.can("sec:srecon"); }
 // Value entries by entry number, rebuilt only when a new load replaces them.
 let sreconVeIdxSrc = null, sreconVeIdxMap = null;
 function sreconVeIndex() {
@@ -18132,50 +18150,15 @@ function sreconToggle(row, side) {
     attachSortHandlers("#pnlStmtTable", state.gl.stmtSort, () => { if (state.gl.loadedAt) renderPnl(); }, new Set(["no", "name"]));
 })();
 
-// The "Targets & Run Rate" and "Lists" nav groups are visible only to
-// this account for now (Faik's call, 2026-09-23 — until he says
-// otherwise). Presentation-level gating: the links are hidden for
-// everyone else and for not-signed-in viewers (incl. passphrase-only
-// Fast lookup sessions). If a restricted tab is somehow active when
-// the nav hides, we bounce to Overview.
+// Who sees which tab, button and section is decided in permissions.js and
+// changed by the owner in the Permissions window (Faik, 2026-12-15; before
+// that the lists of names were here). Presentation-level gating: links are
+// hidden, the data is not locked.
 const RESTRICTED_NAV_OWNER = "faiko@vicair.com.au";
-// The budget-driven tabs are open to everyone: salespersonSalesRate /
-// salespersonMarginRate (Faik, 2026-10-13), branchTarget / branchSalesRate
-// (Faik, 2026-10-14). Branch Margin Run Rate + Lists stay owner-only.
-// Shipped Not Invoiced (Lists group) is open to everyone (Faik, 2026-11-18);
-// the two unbuilt Lists tabs stay owner-only.
-// Staff Activity (Operations group) is owner-only (Faik, 2026-11-25).
-// Item / Customer / Vendor Changes (Operations group) are owner-only (Faik, 2026-11-26).
-// Order Inbox (Operations group) is an owner-only trial (Faik, 2026-12-03).
-// Trade A/C 2420 (Finance group) is an owner-only trial (Faik, 2026-12-09).
-// Overdue Accounts (Finance group) is an owner-only test build (Faik, 2026-12-10).
-const RESTRICTED_TABS = new Set(["branchMarginRate", "keyCustomers", "ordersPastDel", "orderInbox", "aiBot", "tradeAc", "overdueAc"]);
-// Operations group (Staff Activity + Item / Customer / Vendor Changes) has its
-// own allow-list: Faik, and Daniel added by Faik 2026-12-01. Nobody else.
-const OPERATIONS_TABS = new Set(["staffActivity", "itemChanges", "customerChanges", "vendorChanges"]);
-const OPERATIONS_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
-function operationsAllowed() { return OPERATIONS_VIEWERS.has(currentSignInName()); }
-// Daily Snapshot's Month / Financial year / Calendar year switch (class
-// dsPeriodUi): first Faik and Daniel only, opened to everyone the same day (Faik, 2026-12-02). It has no
-// memory: the tab opens on Month every time.
-const DS_PERIOD_VIEWERS = new Set([RESTRICTED_NAV_OWNER, "danielw@vicair.com.au"]);
-function dsPeriodAllowed() { return true; } // open to everyone (Faik, 2026-12-02); DS_PERIOD_VIEWERS kept for reference
-// Staff Activity ONLY (not the three Changes tabs): the Operations viewers plus
-// Emma and Trevor, added by Faik 2026-12-01; Shane, Corey and James added by
-// Faik 2026-12-03. Nav class staffActivityNav.
-const STAFF_ACTIVITY_VIEWERS = new Set([...OPERATIONS_VIEWERS, "emmar@vicair.com.au", "trevorw@vicair.com.au", "shanec@vicair.com.au", "coreyb@vicair.com.au", "jamesc@vicair.com.au"]);
-function staffActivityAllowed() { return STAFF_ACTIVITY_VIEWERS.has(currentSignInName()); }
-// The Finance group (P&L tab) has its own allow-list (Faik 2026-09-23).
-// Finance view (P&L tab + Overview reconciliation rows): Faik, Michael,
-// Daniel and Shane — approved by Faik 2026-10-03. Nobody else.
-const FINANCE_VIEWERS = [RESTRICTED_NAV_OWNER, "michaelc@vicair.com.au", "danielw@vicair.com.au", "shanec@vicair.com.au"];
-const PNL_VIEWERS = new Set([...FINANCE_VIEWERS, "peterw@vicair.com.au"]);   // Peter W added by Faik, 2026-12-08 (P&L + reconciliation rows only, not Export)
-// Overview reconciliation rows: the same four people as the P&L tab.
-const SRECON_VIEWERS = new Set(PNL_VIEWERS);
-// Export button + menu (export.js): four people only — Faik, Michael,
-// Daniel, Shane (Faik, 2026-11-10, after his own trial). Nobody else.
-const EXPORT_VIEWERS = new Set([...FINANCE_VIEWERS, "coreyb@vicair.com.au"]);   // Corey added by Faik, 2026-11-11 (Export only, not the Finance tabs)
-function exportAllowed() { return EXPORT_VIEWERS.has(currentSignInName()); }
+function operationsAllowed() { return ["itemChanges", "customerChanges", "vendorChanges"].some(t => permissions.canTab(t)); }   // the three Changes tabs share one loader
+function staffActivityAllowed() { return permissions.canTab("staffActivity"); }
+function exportAllowed() { return permissions.can("btn:export"); }
+function dsPeriodAllowed() { return true; }   // Daily Snapshot period switch: open to everyone (Faik, 2026-12-02)
 function applyExportAccess() {
     const ok = exportAllowed();
     document.querySelectorAll(".exportUi").forEach(el => { el.style.display = ok ? "" : "none"; });
@@ -18197,11 +18180,11 @@ function currentSignInName() {
     return "";
 }
 // ---- Tab view (owner-only trial) + Help mode (everyone), Faik 2026-10-14 ----
-// The TAB VIEW switch carries class ownerUi and is shown only for
-// RESTRICTED_NAV_OWNER; the "?" button is open to all users. Tab view hides the sidebar and lists the
+// The TAB VIEW switch is shown to the people ticked for it in the
+// Permissions window; the "?" button is open to all users. Tab view hides the sidebar and lists the
 // same tabs, in the same groups, as a strip under the filters; it is built
 // from the sidebar links so hidden (restricted) tabs stay hidden.
-let tabView = false, tabViewAllowed = false;   // allowed = signed in as the owner
+let tabView = false, tabViewAllowed = false;   // allowed = ticked in the Permissions window
 try { tabView = localStorage.getItem("bcSalesTabView") === "1"; } catch (e) { /* storage blocked */ }
 // Groups and their tabs, read from the sidebar (hidden links are skipped).
 function tabStripGroups() {
@@ -18250,30 +18233,29 @@ function toggleTabView() {
     if (hb) hb.addEventListener("click", () => { if (window.toggleHelpMode) window.toggleHelpMode(); });
 })();
 function updateRestrictedNav() {
-    const user = currentSignInName();
-    const show = user === RESTRICTED_NAV_OWNER;
-    document.querySelectorAll(".restrictedNav").forEach(el => { el.style.display = show ? "" : "none"; });
-    if (!show && RESTRICTED_TABS.has(state.tab)) setActiveTab("overview");
-    const showOps = OPERATIONS_VIEWERS.has(user);
-    document.querySelectorAll(".operationsNav").forEach(el => { el.style.display = showOps ? "" : "none"; });
-    const showDsPeriod = dsPeriodAllowed();
-    document.querySelectorAll(".dsPeriodUi").forEach(el => { el.style.display = showDsPeriod ? "flex" : "none"; });
-    if (!showDsPeriod && state.dsPeriod && state.dsPeriod !== "month") { state.dsPeriod = "month"; if (state.tab === "dailySnapshot") renderCurrentTab(); }
-    const showSa = STAFF_ACTIVITY_VIEWERS.has(user);
-    document.querySelectorAll(".staffActivityNav").forEach(el => { el.style.display = showSa ? "" : "none"; });
-    if (!showOps && OPERATIONS_TABS.has(state.tab) && !(showSa && state.tab === "staffActivity")) setActiveTab("overview");
-    // Owner-only trial UI: Help (?) and Tab View
-    document.querySelectorAll(".ownerUi").forEach(el => { el.style.display = show ? "" : "none"; });
-    // Shipped Not Invoiced figures are links to the tab, for everyone (Faik, 2026-11-18).
-    document.body.classList.add("sni-on");
-    tabViewAllowed = show;
-    applyTabView();
-    const showPnl = PNL_VIEWERS.has(user);
-    document.querySelectorAll(".financeNav").forEach(el => { el.style.display = showPnl ? "" : "none"; });
-    if (!showPnl && state.tab === "pnl") setActiveTab("overview");
-    const showSrecon = SRECON_VIEWERS.has(user);
-    document.querySelectorAll(".sreconWrap").forEach(el => { el.style.display = showSrecon ? "" : "none"; });
+    const user = currentSignInName(), owner = user === RESTRICTED_NAV_OWNER;
+    const show = (el, on) => { if (el) el.style.display = on ? "" : "none"; };
+    // Owner-only buttons (AI models, Permissions)
+    document.querySelectorAll(".header .restrictedNav").forEach(el => show(el, owner));
+    // Sidebar: each tab by itself, and a group's title only when something under it shows
+    let label = null, any = false;
+    document.querySelectorAll(".sidebar nav > *").forEach(el => {
+        if (el.classList.contains("group-label")) { if (label) show(label, any); label = el; any = false; }
+        else if (el.dataset && el.dataset.tab) { const on = permissions.canTab(el.dataset.tab, user); show(el, on); if (on) any = true; }
+    });
+    if (label) show(label, any);
+    show(document.getElementById("loadBtn"), permissions.can("btn:load", user));
+    show(document.getElementById("loadLookupBtn").parentElement, permissions.can("btn:fast", user));
+    show(document.getElementById("tabViewWrap"), permissions.can("btn:tabView", user));
+    tabViewAllowed = permissions.can("btn:tabView", user);
+    // Daily Snapshot's Month / Financial year / Calendar year switch: open to everyone (Faik, 2026-12-02)
+    document.querySelectorAll(".dsPeriodUi").forEach(el => { el.style.display = "flex"; });
+    // Shipped Not Invoiced figures are links to the tab (Faik, 2026-11-18), for whoever may open it
+    document.body.classList.toggle("sni-on", permissions.canTab("shippedNotInv", user));
+    document.querySelectorAll(".sreconWrap").forEach(el => show(el, permissions.can("sec:srecon", user)));
     applyExportAccess();
+    applyTabView();
+    if (!permissions.canTab(state.tab, user)) setActiveTab(permissions.firstTab() || state.tab);
 }
 
 async function handleSignIn() {
@@ -18286,6 +18268,7 @@ async function handleSignIn() {
         document.getElementById("loadBtn").disabled = false;
         document.getElementById("signOutBtn").style.display = "inline-block";
         updateRestrictedNav();
+        permissions.start();        // not awaited: asks for the latest access now, then every 5 minutes
         // The newest snapshot opens by itself (Faik, 2026-11-11 — this
         // replaces his "nothing loads by itself" of the day before). Fast
         // lookup and Load sales stay available for anything else.

@@ -12,7 +12,7 @@
    Pop-ups ("Show more…") get their own Export button, because the
    header is covered while one is open.
 
-   Who sees it: EXPORT_VIEWERS in index.html (applyExportAccess shows
+   Who sees it: whoever is ticked for it in the Permissions window (applyExportAccess shows
    or hides everything with class exportUi). Presentation-level only,
    like the other restricted items in this tool.
 

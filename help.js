@@ -75,6 +75,7 @@
         helpBtn: B('Help (?)', 'Turns help on or off. While it is on, hover over anything to see what it means.'),
         tabViewWrap: B('Tab View', 'ON: the sidebar hides and every tab appears as a strip of buttons under the filters, so the page uses the full width. OFF: the usual sidebar layout. Kept on this computer.'),
         tabViewSwitch: B('Tab View', 'ON: the sidebar hides and every tab appears as a strip of buttons under the filters, so the page uses the full width. OFF: the usual sidebar layout. Kept on this computer.'),
+        permBtn: B('Permissions', 'Owner only. Opens a window with every person and every tab, button and section. Click a box to show or hide it for that person, or on the Everyone row for all the others, then Save. People get the change within 5 minutes. It hides things in this tool; it does not change anybody\'s rights in Wiise.'),
         tabStrip: B('Tabs', 'The same tabs as the sidebar, in the same groups. Click one to open it.'),
         fromDate: B('From', 'Start of the Period. Only invoices posted on or after this date count. Typing a date clears Quick range and Month.'),
         toDate: B('To', 'End of the Period. Only invoices posted on or before this date count. Typing a date clears Quick range and Month.'),

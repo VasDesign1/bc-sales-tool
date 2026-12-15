@@ -3,8 +3,8 @@
    Who raised, changed, shipped, invoiced and received what — by
    employee, branch, customer / supplier, salesperson or period.
 
-   ALLOW-LIST (OPERATIONS_VIEWERS): the nav link carries class operationsNav and the tab
-   is in OPERATIONS_TABS (index.html). Nothing here loads or draws
+   WHO SEES IT (permissions.js): the nav link carries class operationsNav and the tab
+   is listed in the Permissions window. Nothing here loads or draws
    for anybody else.
 
    Data: ONE file, snapshots/activity.bin on SharePoint, built by the
