@@ -100,6 +100,9 @@ const SENT_NOTE = "/snapshots/daily-email.sent.json";
 // workbooks (the page reads them: closedToday in PAGE_SETUP), so each new year's closure needs nothing here; this
 // list stays as the safety net for the first year. accounts-emails.js keeps its own SHUTDOWNS list.
 const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
+// Victorian public holidays (Faik, 2026-12-15): no scheduled email on one; a run by hand still sends. The list is the
+// tool's own (VIC_PUBLIC_HOLIDAYS in index.html), read the way accounts-emails.js reads it.
+const PUBLIC_HOLIDAYS = new Set(((/const VIC_PUBLIC_HOLIDAYS = new Set\(\[([\s\S]*?)\]\);/.exec(fs.readFileSync(path.join(REPO, "index.html"), "utf8")) || [])[1] || "").match(/\d{4}-\d{2}-\d{2}/g) || []);
 function melbourneNow() {
     const parts = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Melbourne", year: "numeric", month: "2-digit", day: "2-digit",
         hour: "2-digit", minute: "2-digit", weekday: "short", hourCycle: "h23" }).formatToParts(new Date());
@@ -140,6 +143,7 @@ async function chooseSnapshot() {
     const mel = melbourneNow();
     if (mel.weekday === "Sat" || mel.weekday === "Sun") { console.log("Weekend in Melbourne — no email."); return null; }
     if (SHUTDOWNS.some(r => mel.date >= r[0] && mel.date <= r[1])) { console.log("Christmas shutdown — no email."); return null; }
+    if (PUBLIC_HOLIDAYS.has(mel.date)) { console.log("Public holiday in Victoria — no email."); return null; }
     if (mel.minutes < WINDOW_FROM || mel.minutes >= WINDOW_TO) { console.log("Outside the morning window — nothing to do."); return null; }
     const note = await spReadJson(SP_CONFIG.folder + SENT_NOTE);
     if (note && note.date === mel.date) { console.log("Today's email already went out (" + (SLOT_LABEL[note.slot] || note.slot) + " snapshot) — nothing to do."); return null; }
@@ -272,7 +276,10 @@ function pageLib(cfg) {
     // ---- which email ----
     let firstSell = todayMk + "-01"; while (!isSellingDay(D(firstSell))) firstSell = addDays(firstSell, 1);
     let kind = cfg.kind || "auto";
-    if (kind === "auto") { const mo = today === firstSell, wk = D(today).getDay() === 1; kind = mo && wk ? "monthly+weekly" : mo ? "monthly" : wk ? "weekly" : "daily"; }
+    if (kind === "auto") { const mo = today === firstSell;
+        // The weekly summary goes on the first working day of the week: Monday, or the day after a Monday public holiday (no email goes on the holiday itself).
+        const mon = addDays(today, -((D(today).getDay() + 6) % 7)); let firstOfWeek = mon; while (!isSellingDay(D(firstOfWeek)) && firstOfWeek < addDays(mon, 6)) firstOfWeek = addDays(firstOfWeek, 1);
+        const wk = today === firstOfWeek; kind = mo && wk ? "monthly+weekly" : mo ? "monthly" : wk ? "weekly" : "daily"; }
     const kinds = kind === "monthly+weekly" ? ["monthly", "weekly"] : kind === "monthly" ? ["monthly"] : kind === "weekly" ? ["weekly", "daily"] : ["daily"];
     const out = { today, kinds };
 
