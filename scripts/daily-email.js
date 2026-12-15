@@ -799,7 +799,7 @@ if (require.main === module) (async () => {
         if (tool.pageErrors.length) console.warn("  page messages: " + tool.pageErrors.slice(0, 5).join(" || "));
         const mail = await buildMail(tool, plan, chosen ? chosen.meta : { slot: "0500", fetchedAtMelbourne: setup.asOf }, cfg.asOf);
         if (local < 0) await saveUsage();
-        console.log("Email for " + plan.today + (cfg.asOf ? " (test date)" : "") + ": " + plan.kinds.join(" + ") + " · " + setup.invoices + " invoices in the snapshot · " + setup.targetFiles + " targets file(s)"
+        console.log("Email for " + plan.today + (cfg.asOf ? " (test date)" : "") + ": " + plan.kinds.join(" + ") + " · " + setup.invoices + " invoices in the snapshot · " + setup.targetFiles + " targets file(s) � " + (setup.closures || 0) + " Christmas closure(s) read"
             + (setup.skipped.length ? " · skipped " + setup.skipped.length : "") + " · " + mail.blocks.map(b => b.kind + " picture " + Math.round(b.clip.width * b.scale) + "×" + Math.round(b.clip.height * b.scale) + " px, " + (b.png.length / 1024).toFixed(0) + " KB"
             + (b.points ? ", with points" : ", no points")).join(" · ") + " (" + THEME + " theme)");
         if (local >= 0) {
