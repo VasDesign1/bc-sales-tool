@@ -197,8 +197,42 @@ async function tradeEmail() {
 const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 // Christmas shutdown (Faik, 2026-12-10): the business closes at noon on Wed 23 Dec 2026 and reopens Mon 4 Jan 2027.
 // No accounts email goes on a shutdown day, and a hold date that would land in it moves to the reopening day.
-// Add each year's shutdown here as [first closed day, last closed day].
+// Since 2026-12-15 (Faik) the dates come from the "Xmas Closure" sheet of the budget workbooks on SharePoint, the same
+// sheet the sales tool and the Daily Snapshot email read (loadClosures below, run before anything is decided). The
+// entry here is only the safety net for the first year, should the sheet not be readable.
 const SHUTDOWNS = [["2026-12-24", "2027-01-03"]];
+// Reads every workbook in the Sales Budgets-Targets folder with the tool's own closure-sheet reader (cut out of
+// index.html, so the sheet is understood exactly as the tool understands it) and adds each closure to SHUTDOWNS as
+// [day after Closed, day before Open]. Any failure leaves SHUTDOWNS as it is and the emails carry on.
+async function loadClosures() {
+    try {
+        const a = indexHtml.indexOf("// A date cell of the closure sheet"), b = indexHtml.indexOf("// \"Christmas closure 24 Dec to 3 Jan\"");
+        if (a < 0 || b < a) throw new Error("the closure-sheet reader was not found in index.html");
+        const XLSX = require("xlsx");
+        const localISO = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+        const parseClosureRows = new Function("XLSX", "localISO", indexHtml.slice(a, b) + "\nreturn parseClosureRows;")(XLSX, localISO);
+        const folder = "/Sales Budgets-Targets";                       // SP_TARGETS_FOLDER in index.html
+        const lr = await graph(await spItem(folder) + ":/children?$select=name,file&$top=200");
+        if (!lr.ok) throw new Error("folder listing → HTTP " + lr.status);
+        const files = ((await lr.json()).value || []).filter(f => f.file && /\.xls[xm]?$/i.test(f.name) && !/^~\$/.test(f.name));
+        let found = 0;
+        for (const f of files) {
+            const r = await graph(await spItem(folder + "/" + f.name) + ":/content");
+            if (!r.ok) continue;
+            const wb = XLSX.read(Buffer.from(await r.arrayBuffer()), { type: "buffer" });
+            for (const sn of wb.SheetNames) {
+                if (!/closure|shutdown|xmas|christmas/i.test(sn) || !wb.Sheets[sn] || !wb.Sheets[sn]["!ref"]) continue;
+                for (const c of parseClosureRows(XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null }))) {
+                    const first = addDays(c.closed, 1), last = addDays(c.open, -1);
+                    if (last < first || addDays(c.closed, 92) < c.open) continue;
+                    found++;
+                    if (!SHUTDOWNS.some(x => x[0] === first && x[1] === last)) SHUTDOWNS.push([first, last]);
+                }
+            }
+        }
+        console.log("Christmas closures read from the budget workbooks: " + found + " (" + files.length + " workbook(s)).");
+    } catch (e) { console.warn("Closure sheet not read (" + (e.message || e) + "): using the dates written in the robot."); }
+}
 const dayOff = iso => { const w = new Date(iso + "T12:00:00Z").getUTCDay(); return w === 0 || w === 6 || HOLIDAYS.has(iso) || SHUTDOWNS.some(r => iso >= r[0] && iso <= r[1]); };
 const roll = iso => { while (dayOff(iso)) iso = addDays(iso, 1); return iso; };
 // Pure: what today's emails cover, and what the log looks like once they have gone. Nothing is read or sent here.
@@ -315,6 +349,7 @@ async function main() {
     F = require(path.join(REPO, "bc-fetchers.js"));
     for (const k of ["BC_ODATA_URL", "BC_API_URL", "bcFetchAll", "bcGetCompanyInternalName", "bcGetCompanyId", "bcGetODataMetadata", "bcFindField"]) global[k] = F[k];
     const mel = melbourneNow();
+    await loadClosures();
     let doTrade = WHICH !== "overdue", doOverdue = WHICH !== "trade", note = null;
     if (!BY_HAND) {
         // Started by the Daily Snapshot workflow finishing = the morning Trade A/C email; started by the clock (the
