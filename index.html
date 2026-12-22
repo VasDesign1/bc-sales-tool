@@ -3345,6 +3345,7 @@
                     <strong>Other</strong> = active quote with any other campaign (Follow Up / Open / Pending / Price Query / Live / WFB / Repricing / etc.) — sub-label kept in the by-campaign chart.
                     <strong>Archived (historic)</strong> = Quote No. only in the archive (converted out of window, or deleted).
                     <strong>Total</strong> = unique Quote Nos. in the archive — the denominator for Win rate.
+                    Click a bar in <strong>Quote status</strong> (or the Won / Lost / Archived / Open tiles) to see the customers, items, salespeople and categories for that status only; click it again to clear.
                 </div>
                 <div id="qExtrasDiagnostic" class="hint" style="background:#fff8e1; border-left-color:#ffca28; display:none;"></div>
                 <div id="qResidentialDiagnostic" class="hint" style="background:#fff8e1; border-left-color:#ffca28; display:none;"></div>
@@ -3358,10 +3359,10 @@
                 </div>
 
                 <div class="kpi-row" style="grid-template-columns: repeat(5, 1fr);">
-                    <div class="kpi k-gp"><div class="label">Won</div><div class="value" id="qKpiWon">—</div><div class="sub" id="qKpiWonSub"></div></div>
-                    <div class="kpi k-avg" style="background:linear-gradient(135deg,#b71c1c,#c62828);"><div class="label">Lost</div><div class="value" id="qKpiLost">—</div><div class="sub" id="qKpiLostSub"></div></div>
-                    <div class="kpi k-cust"><div class="label">Archived (historic)</div><div class="value" id="qKpiFollow">—</div><div class="sub" id="qKpiFollowSub">in archive, not in active/orders/invoices</div></div>
-                    <div class="kpi k-inv" style="background:linear-gradient(135deg,#fb8c00,#ef6c00);"><div class="label">Open (in progress)</div><div class="value" id="qKpiOther">—</div><div class="sub" id="qKpiOtherSub">total quote $ still being negotiated</div></div>
+                    <div class="kpi k-gp" data-q-bucket="won" style="cursor:pointer;"><div class="label">Won</div><div class="value" id="qKpiWon">—</div><div class="sub" id="qKpiWonSub"></div></div>
+                    <div class="kpi k-avg" data-q-bucket="lost" style="background:linear-gradient(135deg,#b71c1c,#c62828); cursor:pointer;"><div class="label">Lost</div><div class="value" id="qKpiLost">—</div><div class="sub" id="qKpiLostSub"></div></div>
+                    <div class="kpi k-cust" data-q-bucket="archived" style="cursor:pointer;"><div class="label">Archived (historic)</div><div class="value" id="qKpiFollow">—</div><div class="sub" id="qKpiFollowSub">in archive, not in active/orders/invoices</div></div>
+                    <div class="kpi k-inv" data-q-bucket="other" style="background:linear-gradient(135deg,#fb8c00,#ef6c00); cursor:pointer;"><div class="label">Open (in progress)</div><div class="value" id="qKpiOther">—</div><div class="sub" id="qKpiOtherSub">total quote $ still being negotiated</div></div>
                     <div class="kpi k-loc"><div class="label">Win rate</div><div class="value" id="qKpiWinRate">—</div><div class="sub">Won ÷ Total quotes</div></div>
                 </div>
                 <div class="hint" style="margin-top:-8px; margin-bottom:10px;">
@@ -6433,6 +6434,7 @@ function renderFilterChips() {
         chips.push('<span class="chip">Item: ' + escapeHtml(label) + ' <span class="x" data-clear="item">×</span></span>');
     }
     if (state.filters.status) chips.push('<span class="chip">Status: ' + escapeHtml(state.filters.status) + ' <span class="x" data-clear="status">×</span></span>');
+    if (state.tab === "quotes" && state.quoteStatusFilter) chips.push('<span class="chip">' + escapeHtml(quoteStatusFilterText()) + ' <span class="x" data-clear="quoteStatus">×</span></span>');
     if (state.tab === "blanketOrders" && state.boStatusFilter) chips.push('<span class="chip">' + escapeHtml(boStatusFilterText()) + ' <span class="x" data-clear="boStatus">×</span></span>');
     if (chips.length >= 2) {
         chips.push('<span class="chip" style="background:#ffebee; color:#c62828;">Clear all <span class="x" data-clear="all">×</span></span>');
@@ -6443,8 +6445,11 @@ function renderFilterChips() {
             const k = el.dataset.clear;
             if (k === "boStatus") {
                 state.boStatusFilter = null;
+            } else if (k === "quoteStatus") {
+                state.quoteStatusFilter = null;
             } else if (k === "all") {
                 state.boStatusFilter = null;
+                state.quoteStatusFilter = null;
                 state.filters = { location: "", salesperson: "", customer: "", customerName: "", item: "", itemDesc: "", status: "" };
                 document.getElementById("locationFilter").value = "";
                 document.getElementById("salespersonFilter").value = "";
@@ -11592,9 +11597,41 @@ function buildResidentialQuoteUniverse() {
 // Apply the same toolbar filters used by filteredQuotes() to the deduped
 // universe, so charts/tables on the Sales Quote Overview tab respect the
 // user's selections.
-function filteredQuoteUniverse() {
+// Quote-status filter of the Sales Quote Overview (same idea as
+// state.boStatusFilter on the blanket tab; kept apart from
+// state.filters.status, which is the invoice status of the sales tabs).
+// Shape: { kind: "label" | "bucket", value }.
+//   label  = one bar of the Quote status chart
+//   bucket = one of the Won / Lost / Archived / Open tiles
+const QUOTE_BUCKET_NAMES = { won: "Won", lost: "Lost", archived: "Archived (historic)", other: "Open (in progress)" };
+function quoteStatusLabel(row) {
+    return row._bucket === "won"      ? (row._hasInvoice ? "Won — Invoiced" : row._hasOrder ? "Won — Order" : "Won (quote)") :
+           row._bucket === "lost"     ? "Lost" :
+           row._bucket === "archived" ? "Archived (historic)" :
+                                        "Other";
+}
+function quoteMatchesStatusFilter(row) {
+    const f = state.quoteStatusFilter;
+    if (!f) return true;
+    if (f.kind === "bucket") return (f.value === "other") ? !["won", "lost", "archived"].includes(row._bucket) : row._bucket === f.value;
+    return quoteStatusLabel(row) === f.value;
+}
+function quoteStatusFilterText() {
+    const f = state.quoteStatusFilter;
+    if (!f) return "";
+    return f.kind === "bucket" ? "Status group: " + (QUOTE_BUCKET_NAMES[f.value] || f.value)
+                               : "Quote status: " + f.value;
+}
+function quoteToggleStatusFilter(kind, value) {
+    const f = state.quoteStatusFilter;
+    state.quoteStatusFilter = (f && f.kind === kind && f.value === value) ? null : { kind, value };
+    renderCurrentTab();
+}
+function filteredQuoteUniverse(opts) {
     const inRange = getDateRangePredicate();
+    const ignoreStatus = !!(opts && opts.ignoreStatus);
     return buildResidentialQuoteUniverse().filter(row => {
+        if (!ignoreStatus && !quoteMatchesStatusFilter(row)) return false;
         if (!inRange(row._date)) return false;
         if (state.filters.salesperson && row._salesperson !== state.filters.salesperson) return false;
         if (state.filters.customer && (row._customerNumber || "") !== state.filters.customer) return false;
@@ -11610,7 +11647,12 @@ function renderQuotes() {
     // The Sales Quote Overview now reads the deduped Residential quote
     // universe: active quotes + Residential sales orders + Residential
     // posted invoices, deduped by originating Quote No.
-    const universe = filteredQuoteUniverse();
+    // allUniverse = everything in view before the quote-status click;
+    // universe = what is left after it. The status chart, the Won / Lost /
+    // Archived / Open tiles, Open Quote Value and Win rate read allUniverse
+    // so the full picture stays on screen; everything else reads universe.
+    const allUniverse = filteredQuoteUniverse({ ignoreStatus: true });
+    const universe = allUniverse.filter(quoteMatchesStatusFilter);
     // Diagnostic banner: distinguish missing lookups from data gaps.
     const resiDiag = document.getElementById("qResidentialDiagnostic");
     if (resiDiag) {
@@ -11667,9 +11709,23 @@ function renderQuotes() {
     const byStatus = new Map(), byCampaign = new Map(), byUser = new Map();
     const byMonth = new Map(), byWeek = new Map(), byDay = new Map();
 
-    for (const row of universe) {
+    for (const row of allUniverse) {
         const qAmount = row._amount;
         const qQty    = row._qty;
+
+        // Status chart groups by the four buckets — Won / Lost / Other /
+        // Archived. "Other" preserves the original campaign as a sub-label
+        // on byCampaign so the user can still see Follow-up / Open / etc.
+        const statusLabel = quoteStatusLabel(row);
+        const statusCur = byStatus.get(statusLabel) || { name: statusLabel, count: 0, amount: 0 };
+        statusCur.count += 1; statusCur.amount += qAmount;
+        byStatus.set(statusLabel, statusCur);
+        if (row._bucket === "won")           { wonCount++;      wonAmount      += qAmount; }
+        else if (row._bucket === "lost")     { lostCount++;     lostAmount     += qAmount; }
+        else if (row._bucket === "archived") { followCount++;   followAmount   += qAmount; }
+        else                                  { otherCount++;    otherAmount    += qAmount; }
+        if (!quoteMatchesStatusFilter(row)) continue;
+
         // Category + item rollups walk the source document's lines.
         for (const ln of (row._lines || [])) {
             if (!lineMatchesFilters(ln)) continue;
@@ -11699,28 +11755,12 @@ function renderQuotes() {
         custCur.amount += qAmount; custCur.count += 1;
         byCust.set(custKey, custCur);
 
-        // Status pie groups by the four buckets — Won / Lost / Other /
-        // Archived. "Other" preserves the original campaign as a sub-label
-        // on byCampaign so the user can still see Follow-up / Open / etc.
-        const statusLabel =
-            row._bucket === "won"      ? (row._hasInvoice ? "Won — Invoiced" : row._hasOrder ? "Won — Order" : "Won (quote)") :
-            row._bucket === "lost"     ? "Lost" :
-            row._bucket === "archived" ? "Archived (historic)" :
-                                         "Other";
-        const statusCur = byStatus.get(statusLabel) || { name: statusLabel, count: 0, amount: 0 };
-        statusCur.count += 1; statusCur.amount += qAmount;
-        byStatus.set(statusLabel, statusCur);
-
         const camp = row._campaign;
         if (camp) {
             const cur = byCampaign.get(camp) || { name: camp, amount: 0, count: 0 };
             cur.amount += qAmount; cur.count += 1;
             byCampaign.set(camp, cur);
         }
-        if (row._bucket === "won")           { wonCount++;      wonAmount      += qAmount; }
-        else if (row._bucket === "lost")     { lostCount++;     lostAmount     += qAmount; }
-        else if (row._bucket === "archived") { followCount++;   followAmount   += qAmount; }
-        else                                  { otherCount++;    otherAmount    += qAmount; }
         const user = row._user;
         if (user) {
             const cur = byUser.get(user) || { name: user, amount: 0, count: 0 };
@@ -11763,7 +11803,15 @@ function renderQuotes() {
     // denominator so the % reflects real conversion, not "of the
     // decided ones, how many won" (which is misleading on this tenant
     // because Lost quotes are deleted rather than campaign-tagged).
-    document.getElementById("qKpiWinRate").textContent = universe.length ? fmtPct(wonCount / universe.length) : "—";
+    // Not narrowed by the quote-status click.
+    document.getElementById("qKpiWinRate").textContent = allUniverse.length ? fmtPct(wonCount / allUniverse.length) : "—";
+    const qF = state.quoteStatusFilter;
+    document.querySelectorAll("[data-q-bucket]").forEach(el => {
+        const on = !!(qF && qF.kind === "bucket" && qF.value === el.dataset.qBucket);
+        el.style.outline = on ? "3px solid #ffd54f" : "";
+        el.style.outlineOffset = on ? "2px" : "";
+        el.title = on ? "Click to show every status again" : "Click to see only these quotes in the charts and table below";
+    });
 
     // ---------- Quote status chart ----------
     destroyChart("qStatus");
@@ -11782,7 +11830,7 @@ function renderQuotes() {
         if (kk === "sent" || kk === "open") return "#e65100";
         if (kk === "draft")                return "#607d8b";
         return "#6a1b9a";
-    });
+    }).map((col, i) => (qF && qF.kind === "label" && statusRows[i].name !== qF.value) ? col + "40" : col);
     const statusValueFn = state.quoteStatusMetric === "amount" ? (r => r.amount) : (r => r.count);
     const ctxQs = document.getElementById("qStatusChart").getContext("2d");
     const qsType = state.quoteStatusChartType || "columnV";
@@ -11816,8 +11864,7 @@ function renderQuotes() {
                 onClick: (_, els) => {
                     if (!els.length) return;
                     const r = statusRows[els[0].index];
-                    state.filters.status = (state.filters.status === r.name) ? "" : r.name;
-                    rebuildFiltered(); renderCurrentTab();
+                    quoteToggleStatusFilter("label", r.name);
                 }
             })
         });
@@ -11841,8 +11888,7 @@ function renderQuotes() {
                 onClick: (_, els) => {
                     if (!els.length) return;
                     const r = statusRows[els[0].index];
-                    state.filters.status = (state.filters.status === r.name) ? "" : r.name;
-                    rebuildFiltered(); renderCurrentTab();
+                    quoteToggleStatusFilter("label", r.name);
                 }
             })
         });
@@ -19401,13 +19447,18 @@ function wireEvents() {
     document.querySelectorAll("[data-qtopn]").forEach(btn => {
         btn.addEventListener("click", () => {
             const which = btn.dataset.qtopn;
-            const quotes = filteredQuotes();
+            // Same quotes as the charts above (the deduped universe, after
+            // the quote-status click), so the full list agrees with the top 10.
+            const quotes = filteredQuoteUniverse().map(r => ({
+                customerNumber: r._customerNumber, customerName: r._customerName,
+                _amount: r._amount, salesQuoteLines: r._lines || [],
+            }));
             if (which === "customers") {
                 const byCust = new Map();
                 for (const q of quotes) {
                     const k = q.customerNumber || q.customerId || "(unknown)";
                     const cur = byCust.get(k) || { customer: q.customerName || k, customerNumber: k, amount: 0, count: 0 };
-                    cur.amount += quoteAmount(q); cur.count += 1;
+                    cur.amount += q._amount; cur.count += 1;
                     byCust.set(k, cur);
                 }
                 const rows = [...byCust.values()].sort((a, b) => b.amount - a.amount);
@@ -19507,6 +19558,10 @@ function wireEvents() {
             else { state.boTreeSort.key = k; state.boTreeSort.dir = (k === "label" || k === "salesperson" || k === "orderDate") ? "asc" : "desc"; }
             renderBlanketOrderCustomerTree();
         });
+    });
+    // Quote status tiles: click = keep only that group
+    document.querySelectorAll("[data-q-bucket]").forEach(el => {
+        el.addEventListener("click", () => quoteToggleStatusFilter("bucket", el.dataset.qBucket));
     });
     // Blanket order status tiles: click = keep only that group
     document.querySelectorAll("[data-bo-bucket]").forEach(el => {
