@@ -3480,6 +3480,7 @@
             <section data-tab-content="blanketOrders" style="display:none;">
                 <div class="hint">
                     Every chart on this page is clickable. Click any bar / slice / row to drill into the underlying blanket orders.
+                    Click a bar in <strong>Order status</strong> (or the Won / Lost / Follow-up / Uncategorised tiles) to see the customers, items, salespeople and categories for that status only; click it again to clear.
                     Status meanings depend on your BC workflow — typically <strong>Open</strong>, <strong>Released</strong>, <strong>Pending Approval</strong>.
                 </div>
                 <div id="boExtrasDiagnostic" class="hint" style="background:#fff8e1; border-left-color:#ffca28; display:none;"></div>
@@ -3492,11 +3493,11 @@
                 </div>
 
                 <div class="kpi-row" style="grid-template-columns: repeat(5, 1fr);">
-                    <div class="kpi k-gp"><div class="label">Won</div><div class="value" id="boKpiWon">—</div><div class="sub" id="boKpiWonSub"></div></div>
-                    <div class="kpi k-avg" style="background:linear-gradient(135deg,#b71c1c,#c62828);"><div class="label">Lost</div><div class="value" id="boKpiLost">—</div><div class="sub" id="boKpiLostSub"></div></div>
-                    <div class="kpi k-cust"><div class="label">Follow-up</div><div class="value" id="boKpiFollow">—</div><div class="sub" id="boKpiFollowSub"></div></div>
-                    <div class="kpi k-inv" style="background:linear-gradient(135deg,#455a64,#607d8b);"><div class="label">Uncategorised</div><div class="value" id="boKpiOther">—</div><div class="sub" id="boKpiOtherSub"></div></div>
-                    <div class="kpi k-loc"><div class="label">Win rate</div><div class="value" id="boKpiWinRate">—</div><div class="sub">Won ÷ (Won + Lost)</div></div>
+                    <div class="kpi k-gp" data-bo-bucket="won" style="cursor:pointer;"><div class="label">Won</div><div class="value" id="boKpiWon">—</div><div class="sub" id="boKpiWonSub"></div></div>
+                    <div class="kpi k-avg" data-bo-bucket="lost" style="background:linear-gradient(135deg,#b71c1c,#c62828); cursor:pointer;"><div class="label">Lost</div><div class="value" id="boKpiLost">—</div><div class="sub" id="boKpiLostSub"></div></div>
+                    <div class="kpi k-cust" data-bo-bucket="follow" style="cursor:pointer;"><div class="label">Follow-up</div><div class="value" id="boKpiFollow">—</div><div class="sub" id="boKpiFollowSub"></div></div>
+                    <div class="kpi k-inv" data-bo-bucket="other" style="background:linear-gradient(135deg,#455a64,#607d8b); cursor:pointer;"><div class="label">Uncategorised</div><div class="value" id="boKpiOther">—</div><div class="sub" id="boKpiOtherSub"></div></div>
+                    <div class="kpi k-loc"><div class="label">Win rate</div><div class="value" id="boKpiWinRate">—</div><div class="sub">Won ÷ All orders</div></div>
                 </div>
                 <div class="hint" style="margin-top:-8px; margin-bottom:10px;">
                     Buckets read from <strong>Campaign No.</strong> on each blanket order (same rules as Sales Quote Overview).
@@ -6432,6 +6433,7 @@ function renderFilterChips() {
         chips.push('<span class="chip">Item: ' + escapeHtml(label) + ' <span class="x" data-clear="item">×</span></span>');
     }
     if (state.filters.status) chips.push('<span class="chip">Status: ' + escapeHtml(state.filters.status) + ' <span class="x" data-clear="status">×</span></span>');
+    if (state.tab === "blanketOrders" && state.boStatusFilter) chips.push('<span class="chip">' + escapeHtml(boStatusFilterText()) + ' <span class="x" data-clear="boStatus">×</span></span>');
     if (chips.length >= 2) {
         chips.push('<span class="chip" style="background:#ffebee; color:#c62828;">Clear all <span class="x" data-clear="all">×</span></span>');
     }
@@ -6439,7 +6441,10 @@ function renderFilterChips() {
     wrap.querySelectorAll("[data-clear]").forEach(el => {
         el.addEventListener("click", () => {
             const k = el.dataset.clear;
-            if (k === "all") {
+            if (k === "boStatus") {
+                state.boStatusFilter = null;
+            } else if (k === "all") {
+                state.boStatusFilter = null;
                 state.filters = { location: "", salesperson: "", customer: "", customerName: "", item: "", itemDesc: "", status: "" };
                 document.getElementById("locationFilter").value = "";
                 document.getElementById("salespersonFilter").value = "";
@@ -12213,9 +12218,42 @@ function boStatusBadgeClass(s) {
     if (k === "draft") return "badge-draft";
     return "badge-draft";
 }
-function filteredBlanketOrders() {
+// Order-status filter of the Blanket Sales Order Overview. The status
+// here is the Campaign No. grouping the chart and tiles show, NOT the
+// Wiise document status (Open / Released), so it lives apart from
+// state.filters.status. Shape: { kind: "label" | "bucket", value }.
+//   label  = one bar of the Order status chart
+//   bucket = one of the Won / Lost / Follow-up / Uncategorised tiles
+const BO_BUCKET_NAMES = { won: "Won", lost: "Lost", follow: "Follow-up", other: "Uncategorised" };
+function boStatusLabel(bo) {
+    const camp = (bo.campaignNumber || "").trim().toUpperCase();
+    if (camp === "QUOTE WON")         return "Won";
+    if (camp.startsWith("LOST"))      return "Lost";
+    if (camp && camp !== "OPEN")      return camp;   // keep specific Other-bucket names
+    return "Open / Other";
+}
+function boMatchesStatusFilter(bo) {
+    const f = state.boStatusFilter;
+    if (!f) return true;
+    return f.kind === "bucket" ? campaignBucket(bo.campaignNumber) === f.value
+                               : boStatusLabel(bo) === f.value;
+}
+function boStatusFilterText() {
+    const f = state.boStatusFilter;
+    if (!f) return "";
+    return f.kind === "bucket" ? "Status group: " + (BO_BUCKET_NAMES[f.value] || f.value)
+                               : "Order status: " + f.value;
+}
+function boToggleStatusFilter(kind, value) {
+    const f = state.boStatusFilter;
+    state.boStatusFilter = (f && f.kind === kind && f.value === value) ? null : { kind, value };
+    renderCurrentTab();
+}
+function filteredBlanketOrders(opts) {
     const inRange = getDateRangePredicate();
+    const ignoreStatus = !!(opts && opts.ignoreStatus);
     return (state.blanketOrders || []).filter(bo => {
+        if (!ignoreStatus && !boMatchesStatusFilter(bo)) return false;
         if (!inRange(bo.documentDate || bo.orderDate)) return false;
         if (state.filters.salesperson && (bo.salesperson || "(unassigned)") !== state.filters.salesperson) return false;
         if (state.filters.customer && (bo.customerNumber || "") !== state.filters.customer) return false;
@@ -12260,7 +12298,12 @@ function renderBlanketOrders() {
         }
     }
 
-    const orders = filteredBlanketOrders();
+    // allOrders = everything in view before the order-status click;
+    // orders = what is left after it. The status chart, the Won / Lost /
+    // Follow-up / Uncategorised tiles and Win rate read allOrders so the
+    // full picture stays on screen; everything else reads orders.
+    const allOrders = filteredBlanketOrders({ ignoreStatus: true });
+    const orders = allOrders.filter(boMatchesStatusFilter);
     state.boTrendBucket    = state.boTrendBucket    || "month";
     state.boTrendChartType = state.boTrendChartType || "line";
     state.boTrendMetric    = state.boTrendMetric    || "amount";
@@ -12275,13 +12318,15 @@ function renderBlanketOrders() {
     const byMonth = new Map(), byWeek = new Map(), byDay = new Map();
     let boHasCampaign = false, boHasUser = false;
 
-    for (const bo of orders) {
+    for (const bo of allOrders) {
+        const inView = boMatchesStatusFilter(bo);
         let amt = 0, q = 0;
         for (const ln of getBlanketOrderLines(bo)) {
             if (!lineMatchesFilters(ln)) continue;
             const a = lineNetAmount(ln);
             const lq = num(ln.quantity);
             amt += a; q += lq;
+            if (!inView) continue;
             const itemNo = ln.lineObjectNumber || ln.itemId || "";
             const cat = itemNo ? (state.itemCategory.get(itemNo) || "(no category)") : "(non-item)";
             const catCur = byCat.get(cat) || { name: cat, amount: 0 };
@@ -12295,6 +12340,22 @@ function renderBlanketOrders() {
             }
         }
         if (!amt && bo.totalAmountExcludingTax != null) amt = num(bo.totalAmountExcludingTax);
+
+        // Status chart buckets by Campaign No (won / lost / follow /
+        // other) instead of BC's open/released/draft field — same model
+        // as the Sales Quote Overview tab so the two read consistently.
+        const statusLabel = boStatusLabel(bo);
+        const statusCur = byStatus.get(statusLabel) || { name: statusLabel, count: 0, amount: 0 };
+        statusCur.count += 1; statusCur.amount += amt;
+        byStatus.set(statusLabel, statusCur);
+
+        const boBucket = campaignBucket(bo.campaignNumber);
+        if (boBucket === "won")         { boWonCount++;    boWonAmount    += amt; }
+        else if (boBucket === "lost")   { boLostCount++;   boLostAmount   += amt; }
+        else if (boBucket === "follow") { boFollowCount++; boFollowAmount += amt; }
+        else                            { boOtherCount++;  boOtherAmount  += amt; }
+
+        if (!inView) continue;
         totalAmount += amt; totalQty += q;
 
         const sp = bo.salesperson || "(unassigned)";
@@ -12306,25 +12367,6 @@ function renderBlanketOrders() {
         const custCur = byCust.get(custKey) || { customer: bo.customerName || custKey, customerNumber: custKey, amount: 0, count: 0 };
         custCur.amount += amt; custCur.count += 1;
         byCust.set(custKey, custCur);
-
-        // Status chart now buckets by Campaign No (won / lost / follow /
-        // other) instead of BC's open/released/draft field — same model
-        // as the Sales Quote Overview tab so the two read consistently.
-        const camp = (bo.campaignNumber || "").trim().toUpperCase();
-        let statusLabel;
-        if (camp === "QUOTE WON")        statusLabel = "Won";
-        else if (camp.startsWith("LOST")) statusLabel = "Lost";
-        else if (camp && camp !== "OPEN") statusLabel = camp;   // keep specific Other-bucket names
-        else                              statusLabel = "Open / Other";
-        const statusCur = byStatus.get(statusLabel) || { name: statusLabel, count: 0, amount: 0 };
-        statusCur.count += 1; statusCur.amount += amt;
-        byStatus.set(statusLabel, statusCur);
-
-        const boBucket = campaignBucket(bo.campaignNumber);
-        if (boBucket === "won")         { boWonCount++;    boWonAmount    += amt; }
-        else if (boBucket === "lost")   { boLostCount++;   boLostAmount   += amt; }
-        else if (boBucket === "follow") { boFollowCount++; boFollowAmount += amt; }
-        else                            { boOtherCount++;  boOtherAmount  += amt; }
 
         const boCamp = (bo.campaignNumber || "").trim();
         if (boCamp) {
@@ -12367,8 +12409,17 @@ function renderBlanketOrders() {
     document.getElementById("boKpiFollowSub").textContent = boFollowCount ? fmtMoneyFull(boFollowAmount) : "";
     document.getElementById("boKpiOther").textContent    = fmtInt(boOtherCount);
     document.getElementById("boKpiOtherSub").textContent = boOtherCount ? fmtMoneyFull(boOtherAmount) : "";
-    const boDecided = boWonCount + boLostCount;
-    document.getElementById("boKpiWinRate").textContent  = boDecided ? fmtPct(boWonCount / boDecided) : "—";
+    // Win rate = Won / all blanket orders in view (Faik, 2026-12-23) —
+    // same rule as the Sales Quote Overview. Not narrowed by the
+    // order-status click.
+    document.getElementById("boKpiWinRate").textContent  = allOrders.length ? fmtPct(boWonCount / allOrders.length) : "—";
+    const boF = state.boStatusFilter;
+    document.querySelectorAll("[data-bo-bucket]").forEach(el => {
+        const on = !!(boF && boF.kind === "bucket" && boF.value === el.dataset.boBucket);
+        el.style.outline = on ? "3px solid #ffd54f" : "";
+        el.style.outlineOffset = on ? "2px" : "";
+        el.title = on ? "Click to show every status again" : "Click to see only these orders in the charts and table below";
+    });
 
     // Status doughnut (cross-filter on click)
     destroyChart("boStatus");
@@ -12384,7 +12435,7 @@ function renderBlanketOrders() {
         if (kk === "pending")          return "#7b1fa2";
         if (kk === "live")             return "#00897b";
         return "#3f51b5";
-    });
+    }).map((col, i) => (boF && boF.kind === "label" && statusRows[i].name !== boF.value) ? col + "40" : col);
     const statusValueFn = state.boStatusMetric === "amount" ? (r => r.amount) : (r => r.count);
     const ctxBs = document.getElementById("boStatusChart").getContext("2d");
     const bsType = state.boStatusChartType || "columnV";
@@ -12418,8 +12469,7 @@ function renderBlanketOrders() {
                 onClick: (_, els) => {
                     if (!els.length) return;
                     const r = statusRows[els[0].index];
-                    state.filters.status = (state.filters.status === r.name) ? "" : r.name;
-                    rebuildFiltered(); renderCurrentTab();
+                    boToggleStatusFilter("label", r.name);
                 }
             })
         });
@@ -12442,8 +12492,7 @@ function renderBlanketOrders() {
                 onClick: (_, els) => {
                     if (!els.length) return;
                     const r = statusRows[els[0].index];
-                    state.filters.status = (state.filters.status === r.name) ? "" : r.name;
-                    rebuildFiltered(); renderCurrentTab();
+                    boToggleStatusFilter("label", r.name);
                 }
             })
         });
@@ -19458,6 +19507,10 @@ function wireEvents() {
             else { state.boTreeSort.key = k; state.boTreeSort.dir = (k === "label" || k === "salesperson" || k === "orderDate") ? "asc" : "desc"; }
             renderBlanketOrderCustomerTree();
         });
+    });
+    // Blanket order status tiles: click = keep only that group
+    document.querySelectorAll("[data-bo-bucket]").forEach(el => {
+        el.addEventListener("click", () => boToggleStatusFilter("bucket", el.dataset.boBucket));
     });
     // Blanket order "Show more…" buttons
     document.querySelectorAll("[data-botopn]").forEach(btn => {

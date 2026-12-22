@@ -223,7 +223,7 @@
         [/^lost$/i, (tab) => tab === 'retention' || tab === 'retentionHistory' ? B('Lost', 'Customers who have not bought for more than 180 days.') : B('Lost', 'Quotes or orders marked lost.')],
         [/^archived \(historic\)$/i, B('Archived (historic)', 'Quotes that have been archived in Wiise, kept for history.')],
         [/^open \(in progress\)$/i, B('Open (in progress)', 'Quotes still being worked on.')],
-        [/^win rate$/i, B('Win rate', 'Won divided by won plus lost.')],
+        [/^win rate$/i, B('Win rate', 'Won divided by all quotes or orders in view, whatever their status.')],
         [/^total blanket order value$/i, B('Total Blanket Order Value', 'Value of every blanket order in the period.')],
         [/^no\. of blanket orders$/i, B('No. of Blanket Orders', 'How many blanket orders were created in the period.')],
         [/^order quantity$/i, B('Order Quantity', 'Units across all blanket order lines.')],
